@@ -92,52 +92,52 @@ func apiErrorFor(err error) *apiError {
 	var bodyTooLargeError *http.MaxBytesError
 	switch {
 	case errors.As(err, &responseError):
+		return responseError
 	case errors.As(err, &bodyTooLargeError):
-		responseError = errRequestTooLarge
+		return errRequestTooLarge
 	case errors.Is(err, auth.ErrTooManyAttempts):
-		responseError = errTooManyRequests
+		return errTooManyRequests
 	case errors.Is(err, auth.ErrWrongLoginKey):
-		responseError = errWrongPassword
+		return errWrongPassword
 	case errors.Is(err, auth.ErrWrongEmailCode):
-		responseError = errWrongEmailCode
+		return errWrongEmailCode
 	case errors.Is(err, auth.ErrNoActiveEmailCode):
-		responseError = errExpiredEmailCode
+		return errExpiredEmailCode
 	case errors.Is(err, auth.ErrInvalidSession):
-		responseError = errInvalidToken
+		return errInvalidToken
 	case errors.Is(err, auth.ErrSessionNotFound):
-		responseError = errSessionNotFound
+		return errSessionNotFound
 	case errors.Is(err, auth.ErrMalformedSessionID):
-		responseError = errBadSessionID
+		return errBadSessionID
 	case errors.Is(err, auth.ErrEmailAlreadyUsed):
-		responseError = errEmailAlreadyUsed
+		return errEmailAlreadyUsed
 	case errors.Is(err, auth.ErrEmailCodeMissing):
-		responseError = errMissingEmailCode
+		return errMissingEmailCode
 	case errors.Is(err, sync.ErrSpaceNotFound):
-		responseError = errSpaceNotFound
+		return errSpaceNotFound
 	case errors.Is(err, sync.ErrItemNotFound):
-		responseError = errItemNotFound
+		return errItemNotFound
 	case errors.Is(err, sync.ErrUploadNotHandedOut):
-		responseError = errUnknownUpload
+		return errUnknownUpload
 	case errors.Is(err, sync.ErrUploadedSizeMismatched):
-		responseError = errUploadSizeWrong
+		return errUploadSizeWrong
 	case errors.Is(err, sync.ErrMediaNotFound):
-		responseError = errMediaNotFound
+		return errMediaNotFound
 	case errors.Is(err, sync.ErrMediaTooLarge):
-		responseError = errMediaTooLarge
+		return errMediaTooLarge
 	case errors.Is(err, sync.ErrMediaUploadIncomplete):
-		responseError = errMediaIncomplete
+		return errMediaIncomplete
 	case errors.Is(err, sync.ErrNoteNotFound):
-		responseError = errNoteNotFound
+		return errNoteNotFound
 	case errors.Is(err, sync.ErrCommittedMediaNotFound):
-		responseError = errNoCommittedMedia
+		return errNoCommittedMedia
 	case errors.Is(err, sync.ErrMediaLockNotFound):
-		responseError = errMediaLockMissing
+		return errMediaLockMissing
 	case errors.Is(err, sync.ErrNoActiveSubscription):
-		responseError = errNoSubscription
+		return errNoSubscription
 	case errors.Is(err, sync.ErrStorageLimitExceeded):
-		responseError = errStorageLimit
+		return errStorageLimit
 	default:
-		responseError = errInternal
+		return errInternal
 	}
-	return responseError
 }
