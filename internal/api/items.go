@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/emberr-app/emberr-server/internal/store"
 	"github.com/emberr-app/emberr-server/internal/sync"
@@ -18,7 +19,7 @@ const (
 )
 
 var (
-	inlineItemTypes = []string{spaceItemType, "FOLDER", "SPACE_LISTS", "ACCOUNT_LISTS"}
+	inlineItemTypes = []string{spaceItemType, "FOLDER", "SPACE_LISTS", "ACCOUNT_LISTS", "EVENT", "CREDENTIAL_KEYS"}
 	blobItemTypes   = []string{"NOTE", "DAILY", "CHAT"}
 )
 
@@ -158,7 +159,8 @@ func itemFromCommitRequest(itemID string, request commitItemRequest) (store.Item
 	}
 	isInline := slices.Contains(inlineItemTypes, request.ItemType)
 	if !isInline && !slices.Contains(blobItemTypes, request.ItemType) {
-		return store.Item{}, newBadRequestError("itemType must be SPACE, FOLDER, SPACE_LISTS, ACCOUNT_LISTS, NOTE, DAILY or CHAT")
+		allItemTypes := slices.Concat(inlineItemTypes, blobItemTypes)
+		return store.Item{}, newBadRequestError("itemType must be one of " + strings.Join(allItemTypes, ", "))
 	}
 	if request.PayloadVersion < 1 {
 		return store.Item{}, newBadRequestError("payloadVersion must be 1 or more")

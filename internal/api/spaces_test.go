@@ -167,12 +167,65 @@ func TestDeletedItemComesBackAsATombstoneAndFreesItsStorage(t *testing.T) {
 	}
 }
 
+func TestEventAndCredentialKeysItemsComeBackFromTheAccountSpaceUnchanged(t *testing.T) {
+	server := newTestServer(t)
+	account := server.signUp(t)
+	space := server.registerSpace(t, account.token, accountClientSpaceID, randomBase64(lockedKeyLength))
+
+	server.requireItemComesBackUnchanged(t, account.token, space.SpaceRef, rand.Text(), "EVENT")
+	server.requireItemComesBackUnchanged(t, account.token, space.SpaceRef, "credential_keys", "CREDENTIAL_KEYS")
+}
+
+func (server testServer) requireItemComesBackUnchanged(t *testing.T, token string, spaceRef int64, itemID string, itemType string) {
+	t.Helper()
+
+	committed := newTestFolder(accountClientSpaceID)
+	committed.ItemType = itemType
+	committed.PayloadVersion = 2
+	revision := server.commitItem(t, token, spaceRef, itemID, committed)
+
+	page := server.changes(t, token, spaceRef, revision-1, maxChangesLimit)
+	if len(page.Items) != 1 {
+		t.Fatalf("changes after committing %s = %+v, want one item", itemType, page)
+	}
+	item := page.Items[0]
+	if item.ItemID != itemID {
+		t.Errorf("%s itemId = %q, want %q", itemType, item.ItemID, itemID)
+	}
+	if item.ItemType != itemType {
+		t.Errorf("itemType = %q, want %q", item.ItemType, itemType)
+	}
+	if item.PayloadVersion != committed.PayloadVersion {
+		t.Errorf("%s payloadVersion = %d, want %d", itemType, item.PayloadVersion, committed.PayloadVersion)
+	}
+	requireText(t, itemType+" parentId", item.ParentID, committed.ParentID)
+	requireText(t, itemType+" encryptedKey", item.EncryptedKey, committed.EncryptedKey)
+	requireText(t, itemType+" encryptedKeyNonce", item.EncryptedKeyNonce, committed.EncryptedKeyNonce)
+	requireText(t, itemType+" inlinePayload", item.InlinePayload, committed.InlinePayload)
+	requireText(t, itemType+" inlinePayloadNonce", item.InlinePayloadNonce, committed.InlinePayloadNonce)
+}
+
+func requireText(t *testing.T, fieldName string, got *string, want string) {
+	t.Helper()
+
+	if got == nil {
+		t.Fatalf("%s is missing, want %q", fieldName, want)
+	}
+	if *got != want {
+		t.Fatalf("%s = %q, want %q", fieldName, *got, want)
+	}
+}
+
 func (server testServer) registerSpace(t *testing.T, token string, clientSpaceID string, encryptedKey string) registerSpaceResponse {
 	t.Helper()
 
+	kind := spaceKindSpace
+	if clientSpaceID == accountClientSpaceID {
+		kind = spaceKindAccount
+	}
 	response := server.sendSignedIn(http.MethodPost, spacesPath, token, registerSpaceRequest{
 		ClientSpaceID:     clientSpaceID,
-		Kind:              spaceKindSpace,
+		Kind:              kind,
 		EncryptedKey:      encryptedKey,
 		EncryptedKeyNonce: randomBase64(keyNonceLength),
 	})
