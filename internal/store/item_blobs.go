@@ -18,14 +18,23 @@ type PendingUpload struct {
 	ExpiresAt int64
 }
 
+// AddPendingUpload records one handed-out upload URL until its object is committed or expires.
 func (table SpaceTable) AddPendingUpload(ctx context.Context, upload PendingUpload) error {
-	_, err := table.pool.Exec(ctx,
-		`INSERT INTO pending_uploads (object_key, account_id, space_ref, item_id, size_bytes, expires_at)
-		VALUES ($1, $2, $3, $4, $5, $6)`,
-		upload.ObjectKey, upload.AccountID, upload.SpaceRef, upload.ItemID, upload.SizeBytes, upload.ExpiresAt,
-	)
-	if err != nil {
-		return fmt.Errorf("insert pending upload: %w", err)
+	return table.AddPendingUploads(ctx, []PendingUpload{upload})
+}
+
+// AddPendingUploads records every handed-out upload URL in one round trip, or none of them if one fails.
+func (table SpaceTable) AddPendingUploads(ctx context.Context, uploads []PendingUpload) error {
+	inserts := &pgx.Batch{}
+	for _, upload := range uploads {
+		inserts.Queue(
+			`INSERT INTO pending_uploads (object_key, account_id, space_ref, item_id, size_bytes, expires_at)
+			VALUES ($1, $2, $3, $4, $5, $6)`,
+			upload.ObjectKey, upload.AccountID, upload.SpaceRef, upload.ItemID, upload.SizeBytes, upload.ExpiresAt,
+		)
+	}
+	if err := table.pool.SendBatch(ctx, inserts).Close(); err != nil {
+		return fmt.Errorf("insert pending uploads: %w", err)
 	}
 	return nil
 }

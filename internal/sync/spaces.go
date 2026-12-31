@@ -104,38 +104,45 @@ func (spaces *Spaces) Changes(ctx context.Context, accountID int64, spaceRef int
 	return page, nil
 }
 
+// CreateUploadURL hands out a signed URL for uploading one version of an item's blob.
 func (spaces *Spaces) CreateUploadURL(ctx context.Context, accountID int64, spaceRef int64, itemID string, sizeBytes int64) (UploadURL, error) {
 	if err := checkUploadAllowed(ctx, spaces.subscriptionTable, accountID, sizeBytes); err != nil {
 		return UploadURL{}, err
 	}
-	_, found, err := spaces.spaceTable.FindRevisions(ctx, accountID, spaceRef)
-	if err != nil {
+	if err := spaces.requireOwnedSpace(ctx, accountID, spaceRef); err != nil {
 		return UploadURL{}, err
-	}
-	if !found {
-		return UploadURL{}, ErrSpaceNotFound
 	}
 
-	objectKey := fmt.Sprintf("items/%d/%s/%s", spaceRef, itemID, rand.Text())
-	uploadURL, err := spaces.blobStore.SignedUploadURL(ctx, objectKey, sizeBytes)
+	uploadURL, pendingUpload, err := spaces.signNewUpload(ctx, accountID, spaceRef, itemID, sizeBytes)
 	if err != nil {
 		return UploadURL{}, err
 	}
+	if err := spaces.spaceTable.AddPendingUpload(ctx, pendingUpload); err != nil {
+		return UploadURL{}, err
+	}
+	return uploadURL, nil
+}
+
+func (spaces *Spaces) signNewUpload(ctx context.Context, accountID int64, spaceRef int64, itemID string, sizeBytes int64) (UploadURL, store.PendingUpload, error) {
+	objectKey := fmt.Sprintf("items/%d/%s/%s", spaceRef, itemID, rand.Text())
+	signedURL, err := spaces.blobStore.SignedUploadURL(ctx, objectKey, sizeBytes)
+	if err != nil {
+		return UploadURL{}, store.PendingUpload{}, err
+	}
 	signedAt := time.Now()
-	err = spaces.spaceTable.AddPendingUpload(ctx, store.PendingUpload{
+	uploadURL := UploadURL{ObjectKey: objectKey, URL: signedURL, ExpiresAt: signedAt.Add(blob.SignedURLLifetime).UnixMicro()}
+	pendingUpload := store.PendingUpload{
 		ObjectKey: objectKey,
 		AccountID: accountID,
 		SpaceRef:  spaceRef,
 		ItemID:    itemID,
 		SizeBytes: sizeBytes,
 		ExpiresAt: signedAt.Add(2 * blob.SignedURLLifetime).UnixMicro(),
-	})
-	if err != nil {
-		return UploadURL{}, err
 	}
-	return UploadURL{ObjectKey: objectKey, URL: uploadURL, ExpiresAt: signedAt.Add(blob.SignedURLLifetime).UnixMicro()}, nil
+	return uploadURL, pendingUpload, nil
 }
 
+// CommitItem saves one item over the version at baseRevision and returns its new revision.
 func (spaces *Spaces) CommitItem(ctx context.Context, accountID int64, spaceRef int64, baseRevision int64, item store.Item) (int64, error) {
 	storedSize, err := spaces.spaceTable.StoredItemSize(ctx, accountID, spaceRef, item.ItemID)
 	if err != nil {
@@ -146,6 +153,9 @@ func (spaces *Spaces) CommitItem(ctx context.Context, accountID int64, spaceRef 
 	}
 
 	if item.BlobObjectKey != nil {
+		if err := spaces.requireOwnedSpace(ctx, accountID, spaceRef); err != nil {
+			return 0, err
+		}
 		if err := spaces.checkUploadedBlob(ctx, accountID, spaceRef, item); err != nil {
 			return 0, err
 		}
@@ -153,28 +163,14 @@ func (spaces *Spaces) CommitItem(ctx context.Context, accountID int64, spaceRef 
 
 	var newRevision int64
 	found, err := spaces.spaceTable.UpdateLocked(ctx, accountID, spaceRef, func(space *store.LockedSpace) error {
-		if item.BlobObjectKey != nil {
-			taken, err := space.TakePendingUpload(ctx, *item.BlobObjectKey, item.ItemID, item.SizeBytes)
-			if err != nil {
-				return err
-			}
-			if !taken {
-				return ErrUploadNotHandedOut
-			}
+		if err := takePendingUpload(ctx, space, item); err != nil {
+			return err
 		}
-		currentItem, exists, err := space.FindItem(ctx, item.ItemID)
+		currentItem, err := findItemAtRevision(ctx, space, item.ItemID, baseRevision)
 		if err != nil {
 			return err
 		}
-		if err := checkBaseRevision(currentItem, exists, baseRevision); err != nil {
-			return err
-		}
-		if err := queueBlobDeletion(ctx, space, currentItem); err != nil {
-			return err
-		}
-
-		item.Deleted = false
-		newRevision, err = space.SaveItemAsNextRevision(ctx, item)
+		newRevision, err = replaceItem(ctx, space, currentItem, item)
 		if err != nil {
 			return err
 		}
@@ -241,6 +237,39 @@ func (spaces *Spaces) DeleteItem(ctx context.Context, accountID int64, spaceRef 
 	return tombstoneRevision, nil
 }
 
+func takePendingUpload(ctx context.Context, space *store.LockedSpace, item store.Item) error {
+	if item.BlobObjectKey == nil {
+		return nil
+	}
+	taken, err := space.TakePendingUpload(ctx, *item.BlobObjectKey, item.ItemID, item.SizeBytes)
+	if err != nil {
+		return err
+	}
+	if !taken {
+		return ErrUploadNotHandedOut
+	}
+	return nil
+}
+
+func findItemAtRevision(ctx context.Context, space *store.LockedSpace, itemID string, baseRevision int64) (store.Item, error) {
+	currentItem, exists, err := space.FindItem(ctx, itemID)
+	if err != nil {
+		return store.Item{}, err
+	}
+	if err := checkBaseRevision(currentItem, exists, baseRevision); err != nil {
+		return store.Item{}, err
+	}
+	return currentItem, nil
+}
+
+func replaceItem(ctx context.Context, space *store.LockedSpace, currentItem store.Item, newItem store.Item) (int64, error) {
+	if err := queueBlobDeletion(ctx, space, currentItem); err != nil {
+		return 0, err
+	}
+	newItem.Deleted = false
+	return space.SaveItemAsNextRevision(ctx, newItem)
+}
+
 func checkBaseRevision(currentItem store.Item, exists bool, baseRevision int64) error {
 	if currentItem.Revision == baseRevision {
 		return nil
@@ -251,7 +280,7 @@ func checkBaseRevision(currentItem store.Item, exists bool, baseRevision int64) 
 	return &ConflictError{CurrentItem: &currentItem}
 }
 
-func (spaces *Spaces) checkUploadedBlob(ctx context.Context, accountID int64, spaceRef int64, item store.Item) error {
+func (spaces *Spaces) requireOwnedSpace(ctx context.Context, accountID int64, spaceRef int64) error {
 	_, found, err := spaces.spaceTable.FindRevisions(ctx, accountID, spaceRef)
 	if err != nil {
 		return err
@@ -259,7 +288,10 @@ func (spaces *Spaces) checkUploadedBlob(ctx context.Context, accountID int64, sp
 	if !found {
 		return ErrSpaceNotFound
 	}
+	return nil
+}
 
+func (spaces *Spaces) checkUploadedBlob(ctx context.Context, accountID int64, spaceRef int64, item store.Item) error {
 	upload, found, err := spaces.spaceTable.FindPendingUpload(ctx, *item.BlobObjectKey)
 	if err != nil {
 		return err
