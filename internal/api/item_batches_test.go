@@ -78,7 +78,8 @@ func TestStorageUsedIsRightAfterABatchThatAddsOneItemAndReplacesAnother(t *testi
 	account := server.signUp(t)
 	space := server.registerSpace(t, account.token, rand.Text(), randomBase64(lockedKeyLength))
 	oldRevision := server.commitItem(t, account.token, space.SpaceRef, "replaced", newTestFolder(rand.Text()))
-	replacement := newTestFolderOfSize(testPayloadBytes + 50)
+	extraBytes := 50
+	replacement := newTestFolderOfSize(testPayloadBytes + extraBytes)
 	replacement.BaseRevision = oldRevision
 
 	server.commitItems(t, account.token, space.SpaceRef, []batchCommitItem{
@@ -86,7 +87,7 @@ func TestStorageUsedIsRightAfterABatchThatAddsOneItemAndReplacesAnother(t *testi
 		{"replaced", replacement},
 	})
 
-	wantUsed := int64(testPayloadBytes + testPayloadBytes + 50)
+	wantUsed := int64(testPayloadBytes + testPayloadBytes + extraBytes)
 	if used := server.storageUsed(t, account.token); used != wantUsed {
 		t.Fatalf("storage used after the batch = %d, want %d", used, wantUsed)
 	}
@@ -98,7 +99,8 @@ func TestBatchOverTheStorageLimitRefusesOnlyTheItemsThatDoNotFit(t *testing.T) {
 	space := server.registerSpace(t, account.token, rand.Text(), randomBase64(lockedKeyLength))
 	sameSizeReplacement := newTestFolderOfSize(testPayloadBytes)
 	sameSizeReplacement.BaseRevision = server.commitItem(t, account.token, space.SpaceRef, "same-size", newTestFolder(rand.Text()))
-	smallerReplacement := newTestFolderOfSize(testPayloadBytes - 100)
+	freedBytes := 100
+	smallerReplacement := newTestFolderOfSize(testPayloadBytes - freedBytes)
 	smallerReplacement.BaseRevision = server.commitItem(t, account.token, space.SpaceRef, "smaller", newTestFolder(rand.Text()))
 	mostStorageBytes := int64(testStorageLimitBytes + sync.StorageOverflowAboveLimit)
 	server.setStorageLimit(t, account, testStorageLimitBytes)
@@ -115,8 +117,9 @@ func TestBatchOverTheStorageLimitRefusesOnlyTheItemsThatDoNotFit(t *testing.T) {
 	requireRefused(t, results[1], "too-much", "STORAGE_LIMIT_EXCEEDED")
 	requireSaved(t, results[2], "same-size", 4)
 	requireSaved(t, results[3], "smaller", 5)
-	if used := server.storageUsed(t, account.token); used != mostStorageBytes-100 {
-		t.Fatalf("storage used after the batch = %d, want %d", used, mostStorageBytes-100)
+	wantUsed := mostStorageBytes - int64(freedBytes)
+	if used := server.storageUsed(t, account.token); used != wantUsed {
+		t.Fatalf("storage used after the batch = %d, want %d", used, wantUsed)
 	}
 }
 
@@ -160,10 +163,34 @@ func TestEveryUploadURLOfOneRequestCanBeUsedInACommit(t *testing.T) {
 	}
 }
 
+func TestBatchesForAnotherAccountsSpaceOrAfterTheTrialEndsAreRefusedAndSaveNothing(t *testing.T) {
+	server := newTestServer(t)
+	owner := server.signUp(t)
+	stranger := server.signUp(t)
+	space := server.registerSpace(t, owner.token, rand.Text(), randomBase64(lockedKeyLength))
+	commits := commitItemsRequest{Items: []batchCommitItem{{"folder", newTestFolder(rand.Text())}}}
+	uploads := batchUploadURLsRequest{Items: []batchUploadItem{{"note", testBlobBytes}}}
+
+	strangerCommit := server.sendSignedIn(http.MethodPost, batchCommitPath(space.SpaceRef), stranger.token, commits)
+	requireErrorCode(t, strangerCommit, http.StatusNotFound, "NOT_FOUND")
+	strangerUpload := server.sendSignedIn(http.MethodPost, batchUploadURLsPath(space.SpaceRef), stranger.token, uploads)
+	requireErrorCode(t, strangerUpload, http.StatusNotFound, "NOT_FOUND")
+
+	server.endTrial(t, owner)
+	endedTrialCommit := server.sendSignedIn(http.MethodPost, batchCommitPath(space.SpaceRef), owner.token, commits)
+	requireErrorCode(t, endedTrialCommit, http.StatusPaymentRequired, "NO_ACTIVE_SUBSCRIPTION")
+	endedTrialUpload := server.sendSignedIn(http.MethodPost, batchUploadURLsPath(space.SpaceRef), owner.token, uploads)
+	requireErrorCode(t, endedTrialUpload, http.StatusPaymentRequired, "NO_ACTIVE_SUBSCRIPTION")
+
+	if page := server.changes(t, owner.token, space.SpaceRef, 0, maxChangesLimit); page.Latest != 0 || len(page.Items) != 0 {
+		t.Fatalf("after the refused batches, changes = %+v, want nothing", page)
+	}
+}
+
 func (server testServer) commitItems(t *testing.T, token string, spaceRef int64, items []batchCommitItem) []commitItemResult {
 	t.Helper()
 
-	response := server.sendSignedIn(http.MethodPost, fmt.Sprintf("%s/%d/items", spacesPath, spaceRef), token, commitItemsRequest{Items: items})
+	response := server.sendSignedIn(http.MethodPost, batchCommitPath(spaceRef), token, commitItemsRequest{Items: items})
 	if response.Code != http.StatusOK {
 		t.Fatalf("commit items: status = %d %s, want 200", response.Code, response.Body)
 	}
@@ -177,14 +204,14 @@ func (server testServer) commitItems(t *testing.T, token string, spaceRef int64,
 	return body.Results
 }
 
-func (server testServer) requestUploadURLs(t *testing.T, token string, spaceRef int64, items []batchUploadItem) []uploadURLResult {
+func (server testServer) requestUploadURLs(t *testing.T, token string, spaceRef int64, items []batchUploadItem) []batchUploadURLResult {
 	t.Helper()
 
-	response := server.sendSignedIn(http.MethodPost, fmt.Sprintf("%s/%d/upload-urls", spacesPath, spaceRef), token, uploadURLsRequest{Items: items})
+	response := server.sendSignedIn(http.MethodPost, batchUploadURLsPath(spaceRef), token, batchUploadURLsRequest{Items: items})
 	if response.Code != http.StatusOK {
 		t.Fatalf("request upload URLs: status = %d %s, want 200", response.Code, response.Body)
 	}
-	var body uploadURLsResponse
+	var body batchUploadURLsResponse
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 		t.Fatalf("read upload URLs answer: %v", err)
 	}
@@ -198,6 +225,14 @@ func (server testServer) requestUploadURLs(t *testing.T, token string, spaceRef 
 		t.Fatalf("request upload URLs answered %d results, want %d", len(body.Results), len(items))
 	}
 	return body.Results
+}
+
+func batchCommitPath(spaceRef int64) string {
+	return fmt.Sprintf("%s/%d/items", spacesPath, spaceRef)
+}
+
+func batchUploadURLsPath(spaceRef int64) string {
+	return fmt.Sprintf("%s/%d/upload-urls", spacesPath, spaceRef)
 }
 
 func requireSaved(t *testing.T, result commitItemResult, wantItemID string, wantRevision int64) {

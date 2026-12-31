@@ -34,7 +34,7 @@ type commitItemResult struct {
 	itemRefusal
 }
 
-type uploadURLsRequest struct {
+type batchUploadURLsRequest struct {
 	Items []batchUploadItem `json:"items"`
 }
 
@@ -43,11 +43,11 @@ type batchUploadItem struct {
 	SizeBytes int64  `json:"sizeBytes"`
 }
 
-type uploadURLsResponse struct {
-	Results []uploadURLResult `json:"results"`
+type batchUploadURLsResponse struct {
+	Results []batchUploadURLResult `json:"results"`
 }
 
-type uploadURLResult struct {
+type batchUploadURLResult struct {
 	ItemID    string `json:"itemId"`
 	ObjectKey string `json:"objectKey,omitempty"`
 	UploadURL string `json:"uploadUrl,omitempty"`
@@ -73,7 +73,7 @@ func handleCommitItems(spaces *sync.Spaces) http.HandlerFunc {
 			writeError(w, r, err)
 			return
 		}
-		commits, refusals, err := checkCommitItemsRequest(request)
+		commits, refusals, err := itemCommitsFromRequest(request)
 		if err != nil {
 			writeError(w, r, err)
 			return
@@ -98,12 +98,12 @@ func handleCreateUploadURLs(spaces *sync.Spaces, maxItemBytes int64) http.Handle
 			writeError(w, r, err)
 			return
 		}
-		var request uploadURLsRequest
+		var request batchUploadURLsRequest
 		if err := readJSON(w, r, &request); err != nil {
 			writeError(w, r, err)
 			return
 		}
-		uploads, refusals, err := checkUploadURLsRequest(request, maxItemBytes)
+		uploads, refusals, err := uploadsFromRequest(request, maxItemBytes)
 		if err != nil {
 			writeError(w, r, err)
 			return
@@ -117,22 +117,23 @@ func handleCreateUploadURLs(spaces *sync.Spaces, maxItemBytes int64) http.Handle
 		for itemID, refusal := range refusals {
 			results[itemID] = sync.UploadURLResult{Refusal: refusal}
 		}
-		writeJSON(w, newUploadURLsResponse(request, results))
+		writeJSON(w, newBatchUploadURLsResponse(request, results))
 	}
 }
 
-func checkCommitItemsRequest(request commitItemsRequest) ([]sync.ItemCommit, map[string]error, error) {
-	itemIDs := make([]string, 0, len(request.Items))
-	for _, batchItem := range request.Items {
-		itemIDs = append(itemIDs, batchItem.ItemID)
-	}
-	if err := checkBatchItemIDs(itemIDs); err != nil {
+func itemCommitsFromRequest(request commitItemsRequest) ([]sync.ItemCommit, map[string]error, error) {
+	if err := checkBatchSize(len(request.Items)); err != nil {
 		return nil, nil, err
 	}
 
 	var commits []sync.ItemCommit
 	refusals := make(map[string]error)
+	seenItemIDs := make(map[string]bool, len(request.Items))
 	for _, batchItem := range request.Items {
+		if err := checkBatchItemID(batchItem.ItemID, seenItemIDs); err != nil {
+			return nil, nil, err
+		}
+		seenItemIDs[batchItem.ItemID] = true
 		item, err := itemFromCommitRequest(batchItem.ItemID, batchItem.commitItemRequest)
 		if isTooLargeError(err) {
 			refusals[batchItem.ItemID] = err
@@ -146,18 +147,19 @@ func checkCommitItemsRequest(request commitItemsRequest) ([]sync.ItemCommit, map
 	return commits, refusals, nil
 }
 
-func checkUploadURLsRequest(request uploadURLsRequest, maxItemBytes int64) ([]sync.UploadRequest, map[string]error, error) {
-	itemIDs := make([]string, 0, len(request.Items))
-	for _, batchItem := range request.Items {
-		itemIDs = append(itemIDs, batchItem.ItemID)
-	}
-	if err := checkBatchItemIDs(itemIDs); err != nil {
+func uploadsFromRequest(request batchUploadURLsRequest, maxItemBytes int64) ([]sync.UploadRequest, map[string]error, error) {
+	if err := checkBatchSize(len(request.Items)); err != nil {
 		return nil, nil, err
 	}
 
 	var uploads []sync.UploadRequest
 	refusals := make(map[string]error)
+	seenItemIDs := make(map[string]bool, len(request.Items))
 	for _, batchItem := range request.Items {
+		if err := checkBatchItemID(batchItem.ItemID, seenItemIDs); err != nil {
+			return nil, nil, err
+		}
+		seenItemIDs[batchItem.ItemID] = true
 		err := checkBlobSize(batchItem.SizeBytes, maxItemBytes)
 		if isTooLargeError(err) {
 			refusals[batchItem.ItemID] = err
@@ -171,19 +173,19 @@ func checkUploadURLsRequest(request uploadURLsRequest, maxItemBytes int64) ([]sy
 	return uploads, refusals, nil
 }
 
-func checkBatchItemIDs(itemIDs []string) error {
-	if len(itemIDs) < 1 || len(itemIDs) > maxBatchItems {
+func checkBatchSize(itemCount int) error {
+	if itemCount < 1 || itemCount > maxBatchItems {
 		return newBadRequestError(fmt.Sprintf("items must hold 1 to %d items", maxBatchItems))
 	}
-	seenItemIDs := make(map[string]bool, len(itemIDs))
-	for _, itemID := range itemIDs {
-		if err := checkSyncID("itemId", itemID); err != nil {
-			return err
-		}
-		if seenItemIDs[itemID] {
-			return newBadRequestError("items must not hold the same itemId twice")
-		}
-		seenItemIDs[itemID] = true
+	return nil
+}
+
+func checkBatchItemID(itemID string, seenItemIDs map[string]bool) error {
+	if err := checkSyncID("itemId", itemID); err != nil {
+		return err
+	}
+	if seenItemIDs[itemID] {
+		return newBadRequestError("items must not hold the same itemId twice")
 	}
 	return nil
 }
@@ -206,11 +208,11 @@ func newCommitItemsResponse(request commitItemsRequest, results map[string]sync.
 	return response
 }
 
-func newUploadURLsResponse(request uploadURLsRequest, results map[string]sync.UploadURLResult) uploadURLsResponse {
-	response := uploadURLsResponse{Results: make([]uploadURLResult, 0, len(request.Items))}
+func newBatchUploadURLsResponse(request batchUploadURLsRequest, results map[string]sync.UploadURLResult) batchUploadURLsResponse {
+	response := batchUploadURLsResponse{Results: make([]batchUploadURLResult, 0, len(request.Items))}
 	for _, batchItem := range request.Items {
 		result := results[batchItem.ItemID]
-		response.Results = append(response.Results, uploadURLResult{
+		response.Results = append(response.Results, batchUploadURLResult{
 			ItemID:      batchItem.ItemID,
 			ObjectKey:   result.UploadURL.ObjectKey,
 			UploadURL:   result.UploadURL.URL,
@@ -227,7 +229,8 @@ func newItemRefusal(refusal error) itemRefusal {
 	}
 	var conflictError *sync.ConflictError
 	if errors.As(refusal, &conflictError) {
-		return itemRefusal(newConflictResponse(conflictError))
+		conflict := newConflictResponse(conflictError)
+		return itemRefusal{Code: conflict.Code, Message: conflict.Message, Item: conflict.Item}
 	}
 	responseError := apiErrorFor(refusal)
 	return itemRefusal{Code: responseError.Code, Message: responseError.Message}

@@ -32,6 +32,11 @@ type UploadURLResult struct {
 	Refusal   error
 }
 
+type savedItem struct {
+	revision      int64
+	storageChange int64
+}
+
 // CommitItems saves the items that can be saved in one transaction and returns a result per item id, which must be unique.
 func (spaces *Spaces) CommitItems(ctx context.Context, accountID int64, spaceRef int64, commits []ItemCommit) (map[string]ItemCommitResult, error) {
 	allowance, err := findActiveUploadAllowance(ctx, spaces.subscriptionTable, accountID)
@@ -43,12 +48,12 @@ func (spaces *Spaces) CommitItems(ctx context.Context, accountID int64, spaceRef
 	}
 
 	results := make(map[string]ItemCommitResult, len(commits))
-	uploadedCommits, err := spaces.refuseCommitsWithoutBlob(ctx, accountID, spaceRef, commits, results)
+	commitsToSave, err := spaces.refuseCommitsWithBadUpload(ctx, accountID, spaceRef, commits, results)
 	if err != nil {
 		return nil, err
 	}
 	found, err := spaces.spaceTable.UpdateLocked(ctx, accountID, spaceRef, func(space *store.LockedSpace) error {
-		return spaces.commitEachItem(ctx, space, allowance, uploadedCommits, results)
+		return spaces.commitEachItem(ctx, space, allowance, commitsToSave, results)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("commit items: %w", err)
@@ -93,12 +98,12 @@ func (spaces *Spaces) CreateUploadURLs(ctx context.Context, accountID int64, spa
 	return results, nil
 }
 
-func (spaces *Spaces) refuseCommitsWithoutBlob(ctx context.Context, accountID int64, spaceRef int64, commits []ItemCommit, results map[string]ItemCommitResult) ([]ItemCommit, error) {
-	var uploadedCommits []ItemCommit
+func (spaces *Spaces) refuseCommitsWithBadUpload(ctx context.Context, accountID int64, spaceRef int64, commits []ItemCommit, results map[string]ItemCommitResult) ([]ItemCommit, error) {
+	var commitsToSave []ItemCommit
 	for _, commit := range commits {
 		if commit.Item.BlobObjectKey != nil {
 			err := spaces.checkUploadedBlob(ctx, accountID, spaceRef, commit.Item)
-			if refusesOnlyThatItem(err) {
+			if isItemRefusal(err) {
 				results[commit.Item.ItemID] = ItemCommitResult{Refusal: err}
 				continue
 			}
@@ -106,50 +111,50 @@ func (spaces *Spaces) refuseCommitsWithoutBlob(ctx context.Context, accountID in
 				return nil, err
 			}
 		}
-		uploadedCommits = append(uploadedCommits, commit)
+		commitsToSave = append(commitsToSave, commit)
 	}
-	return uploadedCommits, nil
+	return commitsToSave, nil
 }
 
 func (spaces *Spaces) commitEachItem(ctx context.Context, space *store.LockedSpace, allowance store.UploadAllowance, commits []ItemCommit, results map[string]ItemCommitResult) error {
 	var totalStorageChange int64
 	for _, commit := range commits {
-		revision, storageChange, err := commitItemThatFits(ctx, space, allowance, commit)
+		saved, err := commitItemThatFits(ctx, space, allowance, commit)
 		err = spaces.withConflictDownloadURL(ctx, err)
-		if refusesOnlyThatItem(err) {
+		if isItemRefusal(err) {
 			results[commit.Item.ItemID] = ItemCommitResult{Refusal: err}
 			continue
 		}
 		if err != nil {
 			return err
 		}
-		allowance.StorageUsedBytes += storageChange
-		totalStorageChange += storageChange
-		results[commit.Item.ItemID] = ItemCommitResult{Revision: revision}
+		allowance.StorageUsedBytes += saved.storageChange
+		totalStorageChange += saved.storageChange
+		results[commit.Item.ItemID] = ItemCommitResult{Revision: saved.revision}
 	}
 	return space.ChangeStorageUsed(ctx, totalStorageChange)
 }
 
-func commitItemThatFits(ctx context.Context, space *store.LockedSpace, allowance store.UploadAllowance, commit ItemCommit) (int64, int64, error) {
+func commitItemThatFits(ctx context.Context, space *store.LockedSpace, allowance store.UploadAllowance, commit ItemCommit) (savedItem, error) {
 	currentItem, err := findItemAtRevision(ctx, space, commit.Item.ItemID, commit.BaseRevision)
 	if err != nil {
-		return 0, 0, err
+		return savedItem{}, err
 	}
 	storageChange := commit.Item.SizeBytes - currentItem.SizeBytes
 	if err := checkFitsStorageLimit(allowance, storageChange); err != nil {
-		return 0, 0, err
+		return savedItem{}, err
 	}
 	if err := takePendingUpload(ctx, space, commit.Item); err != nil {
-		return 0, 0, err
+		return savedItem{}, err
 	}
 	revision, err := replaceItem(ctx, space, currentItem, commit.Item)
 	if err != nil {
-		return 0, 0, err
+		return savedItem{}, err
 	}
-	return revision, storageChange, nil
+	return savedItem{revision: revision, storageChange: storageChange}, nil
 }
 
-func refusesOnlyThatItem(err error) bool {
+func isItemRefusal(err error) bool {
 	var conflictError *ConflictError
 	return errors.As(err, &conflictError) ||
 		errors.Is(err, ErrStorageLimitExceeded) ||
