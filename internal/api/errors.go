@@ -29,6 +29,14 @@ type conflictResponse struct {
 	Item    *store.Item `json:"item,omitempty"`
 }
 
+func newConflictResponse(conflictError *sync.ConflictError) conflictResponse {
+	return conflictResponse{
+		Code:    "CONFLICT",
+		Message: "the item changed on the server, pull the changes and try again",
+		Item:    conflictError.CurrentItem,
+	}
+}
+
 func newBadRequestError(message string) *apiError {
 	return &apiError{Code: "BAD_REQUEST", Message: message, statusCode: http.StatusBadRequest}
 }
@@ -66,14 +74,20 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.As(err, &conflictError) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusConflict)
-		json.NewEncoder(w).Encode(conflictResponse{
-			Code:    "CONFLICT",
-			Message: "the item changed on the server, pull the changes and try again",
-			Item:    conflictError.CurrentItem,
-		})
+		json.NewEncoder(w).Encode(newConflictResponse(conflictError))
 		return
 	}
 
+	responseError := apiErrorFor(err)
+	if responseError == errInternal {
+		slog.ErrorContext(r.Context(), "request failed", "route", r.Pattern, "error", blob.WithoutRequestURL(err))
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(responseError.statusCode)
+	json.NewEncoder(w).Encode(responseError)
+}
+
+func apiErrorFor(err error) *apiError {
 	var responseError *apiError
 	var bodyTooLargeError *http.MaxBytesError
 	switch {
@@ -123,11 +137,7 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, sync.ErrStorageLimitExceeded):
 		responseError = errStorageLimit
 	default:
-		slog.ErrorContext(r.Context(), "request failed", "route", r.Pattern, "error", blob.WithoutRequestURL(err))
 		responseError = errInternal
 	}
-
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(responseError.statusCode)
-	json.NewEncoder(w).Encode(responseError)
+	return responseError
 }
