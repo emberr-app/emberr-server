@@ -2,14 +2,18 @@ package main
 
 import (
 	"encoding/base64"
+	"strings"
 	"testing"
+
+	"filippo.io/age"
 
 	"github.com/emberr-app/emberr-server/internal/auth"
 )
 
 const (
-	testS3AccessKey = "test-access-key"
-	testS3SecretKey = "test-secret-key"
+	testSettingValue = "test"
+	testS3AccessKey  = "test-access-key"
+	testS3SecretKey  = "test-secret-key"
 )
 
 func TestS3KeysAreBothSetOrBothEmpty(t *testing.T) {
@@ -48,6 +52,61 @@ func TestS3KeysAreBothSetOrBothEmpty(t *testing.T) {
 	}
 }
 
+func TestBackupSettings(t *testing.T) {
+	newKey, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldKey, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	testCases := []struct {
+		name          string
+		bucket        string
+		publicKey     string
+		wantBackupsOn bool
+		wantError     string
+	}{
+		{name: "both set", bucket: "backups", publicKey: newKey.Recipient().String(), wantBackupsOn: true},
+		{name: "both empty"},
+		{name: "only the bucket", bucket: "backups", wantError: "missing settings: EMBERR_BACKUP_PUBLIC_KEY"},
+		{name: "only the public key", publicKey: newKey.Recipient().String(), wantError: "missing settings: EMBERR_BACKUP_BUCKET"},
+		{name: "broken public key", bucket: "backups", publicKey: "age1pq1broken", wantError: "not a valid age public key"},
+		{name: "old public key", bucket: "backups", publicKey: oldKey.Recipient().String(), wantError: "make a new key pair"},
+		{name: "secret key", bucket: "backups", publicKey: newKey.String(), wantError: "holds a secret key"},
+		{name: "old secret key", bucket: "backups", publicKey: oldKey.String(), wantError: "holds a secret key"},
+		{name: "same bucket as the files", bucket: testSettingValue, publicKey: newKey.Recipient().String(), wantError: "must be another bucket"},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			setRequiredSettings(t)
+			t.Setenv("EMBERR_S3_ACCESS_KEY", "")
+			t.Setenv("EMBERR_S3_SECRET_KEY", "")
+			t.Setenv("EMBERR_BACKUP_BUCKET", testCase.bucket)
+			t.Setenv("EMBERR_BACKUP_PUBLIC_KEY", testCase.publicKey)
+
+			settings, err := loadSettings()
+
+			if testCase.wantError == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if settings.backupsAreOn() != testCase.wantBackupsOn {
+					t.Errorf("backups on = %t, want %t", settings.backupsAreOn(), testCase.wantBackupsOn)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), testCase.wantError) {
+				t.Fatalf("error = %v, want one that says %q", err, testCase.wantError)
+			}
+			if testCase.publicKey != "" && strings.Contains(err.Error(), testCase.publicKey) {
+				t.Error("the error contains the key")
+			}
+		})
+	}
+}
+
 func setRequiredSettings(t *testing.T) {
 	t.Helper()
 
@@ -56,9 +115,9 @@ func setRequiredSettings(t *testing.T) {
 		"EMBERR_SMTP_HOST", "EMBERR_SMTP_PORT", "EMBERR_SMTP_EMAIL",
 		"EMBERR_S3_ENDPOINT", "EMBERR_S3_REGION", "EMBERR_S3_BUCKET",
 	} {
-		t.Setenv(name, "test")
+		t.Setenv(name, testSettingValue)
 	}
-	for _, name := range []string{"EMBERR_MIN_APP_VERSION", "EMBERR_S3_USE_PATH_STYLE", "EMBERR_MAX_ITEM_BYTES"} {
+	for _, name := range []string{"EMBERR_MIN_APP_VERSION", "EMBERR_S3_USE_PATH_STYLE", "EMBERR_MAX_ITEM_BYTES", "EMBERR_BACKUP_BUCKET", "EMBERR_BACKUP_PUBLIC_KEY"} {
 		t.Setenv(name, "")
 	}
 	t.Setenv("EMBERR_KEY_ENCRYPTION", base64.StdEncoding.EncodeToString(make([]byte, auth.EmailEncryptionKeyLength)))

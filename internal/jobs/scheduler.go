@@ -11,6 +11,8 @@ import (
 	"github.com/emberr-app/emberr-server/internal/blob"
 )
 
+const everyNightAt0230UTC = "CRON_TZ=UTC 30 2 * * *"
+
 type Scheduler struct {
 	timer             *cron.Cron
 	cancelRunningJobs context.CancelFunc
@@ -24,7 +26,8 @@ type scheduledJob struct {
 	runAtStart bool
 }
 
-func StartScheduler(ctx context.Context, cleanup *Cleanup, trialEnd *TrialEnd) (*Scheduler, error) {
+// StartScheduler starts every background job; a nil databaseBackup leaves the nightly backup out.
+func StartScheduler(ctx context.Context, cleanup *Cleanup, trialEnd *TrialEnd, databaseBackup *DatabaseBackup) (*Scheduler, error) {
 	jobContext, cancelRunningJobs := context.WithCancel(ctx)
 	timer := cron.New(cron.WithChain(cron.SkipIfStillRunning(cron.DefaultLogger)))
 
@@ -35,6 +38,9 @@ func StartScheduler(ctx context.Context, cleanup *Cleanup, trialEnd *TrialEnd) (
 		{name: "queue unused media files", schedule: "@every 1h", run: cleanup.QueueUnusedMediaFiles},
 		{name: "remove expired codes and rate limits", schedule: "@every 1m", run: cleanup.RemoveExpiredCodesAndRateLimits},
 		{name: "warn and remove ended trials", schedule: "@every 24h", run: trialEnd.WarnAndRemoveEndedTrials, runAtStart: true},
+	}
+	if databaseBackup != nil {
+		scheduledJobs = append(scheduledJobs, scheduledJob{name: "back up database", schedule: everyNightAt0230UTC, run: databaseBackup.RunNightlyBackup})
 	}
 	var jobsToRunAtStart []cron.Job
 	for _, job := range scheduledJobs {

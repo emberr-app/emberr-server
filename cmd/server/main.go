@@ -81,7 +81,17 @@ func runServer() error {
 		ClientIPHeader:    settings.clientIPHeader,
 	})
 
-	jobScheduler, err := jobs.StartScheduler(ctx, jobs.NewCleanup(pool, blobStore), jobs.NewTrialEnd(pool, mailSender, emailProtector))
+	var databaseBackup *jobs.DatabaseBackup
+	if settings.backupsAreOn() {
+		databaseBackup, err = newDatabaseBackup(ctx, settings)
+		if err != nil {
+			return err
+		}
+	} else {
+		slog.Info("database backups are off")
+	}
+
+	jobScheduler, err := jobs.StartScheduler(ctx, jobs.NewCleanup(pool, blobStore), jobs.NewTrialEnd(pool, mailSender, emailProtector), databaseBackup)
 	if err != nil {
 		return err
 	}

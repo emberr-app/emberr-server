@@ -2,12 +2,15 @@ package main
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
+
+	"filippo.io/age"
 
 	"github.com/emberr-app/emberr-server/internal/api"
 	"github.com/emberr-app/emberr-server/internal/auth"
@@ -19,6 +22,10 @@ const (
 	defaultHTTPPort       = "8080"
 	defaultSMTPSenderName = "Emberr"
 	defaultMaxItemBytes   = 50 << 20
+
+	backupSecretKeyPrefix    = "AGE-SECRET-KEY-"
+	backupPublicKeyPrefix    = "age1pq1"
+	oldBackupPublicKeyPrefix = "age1"
 )
 
 type serverSettings struct {
@@ -41,6 +48,13 @@ type serverSettings struct {
 
 	s3           blob.S3Settings
 	maxItemBytes int64
+
+	backupBucket    string
+	backupPublicKey *age.HybridRecipient
+}
+
+func (settings serverSettings) backupsAreOn() bool {
+	return settings.backupPublicKey != nil
 }
 
 func loadSettings() (serverSettings, error) {
@@ -81,11 +95,14 @@ func loadSettings() (serverSettings, error) {
 			UsePathStyle:   true,
 		},
 		maxItemBytes: defaultMaxItemBytes,
+		backupBucket: os.Getenv("EMBERR_BACKUP_BUCKET"),
 	}
 	encodedEmailEncryptionKey := readRequired("EMBERR_KEY_ENCRYPTION")
 	encodedEmailHashKey := readRequired("EMBERR_KEY_HASH")
 	encodedFakeSaltKey := readRequired("EMBERR_KEY_FAKE_SALT")
-	missingNames = append(missingNames, missingS3KeyNames(settings.s3)...)
+	encodedBackupPublicKey := os.Getenv("EMBERR_BACKUP_PUBLIC_KEY")
+	missingNames = append(missingNames, missingHalfOfPair("EMBERR_S3_ACCESS_KEY", settings.s3.AccessKey, "EMBERR_S3_SECRET_KEY", settings.s3.SecretKey)...)
+	missingNames = append(missingNames, missingHalfOfPair("EMBERR_BACKUP_BUCKET", settings.backupBucket, "EMBERR_BACKUP_PUBLIC_KEY", encodedBackupPublicKey)...)
 	if len(missingNames) > 0 {
 		return serverSettings{}, fmt.Errorf("missing settings: %s", strings.Join(missingNames, ", "))
 	}
@@ -130,6 +147,11 @@ func loadSettings() (serverSettings, error) {
 		settings.maxItemBytes = parsedMaxItemBytes
 	}
 
+	settings.backupPublicKey, err = readBackupPublicKey(encodedBackupPublicKey, settings.backupBucket, settings.s3.Bucket)
+	if err != nil {
+		return serverSettings{}, err
+	}
+
 	if settings.httpPort == "" {
 		settings.httpPort = defaultHTTPPort
 	}
@@ -139,14 +161,39 @@ func loadSettings() (serverSettings, error) {
 	return settings, nil
 }
 
-func missingS3KeyNames(s3 blob.S3Settings) []string {
-	if s3.AccessKey == "" && s3.SecretKey != "" {
-		return []string{"EMBERR_S3_ACCESS_KEY"}
+func missingHalfOfPair(firstName string, firstValue string, secondName string, secondValue string) []string {
+	if firstValue == "" && secondValue != "" {
+		return []string{firstName}
 	}
-	if s3.SecretKey == "" && s3.AccessKey != "" {
-		return []string{"EMBERR_S3_SECRET_KEY"}
+	if secondValue == "" && firstValue != "" {
+		return []string{secondName}
 	}
 	return nil
+}
+
+func readBackupPublicKey(encodedPublicKey string, backupBucket string, filesBucket string) (*age.HybridRecipient, error) {
+	if encodedPublicKey == "" {
+		return nil, nil
+	}
+	if backupBucket == filesBucket {
+		return nil, errors.New("EMBERR_BACKUP_BUCKET must be another bucket than EMBERR_S3_BUCKET")
+	}
+	return parseBackupPublicKey(encodedPublicKey)
+}
+
+func parseBackupPublicKey(encodedPublicKey string) (*age.HybridRecipient, error) {
+	if strings.Contains(strings.ToUpper(encodedPublicKey), backupSecretKeyPrefix) {
+		return nil, errors.New("EMBERR_BACKUP_PUBLIC_KEY holds a secret key, which must never be on the server: remove it, make a new key pair with age-keygen -pq, and set only its public key, which starts with " + backupPublicKeyPrefix)
+	}
+	isOldKey := strings.HasPrefix(encodedPublicKey, oldBackupPublicKeyPrefix) && !strings.HasPrefix(encodedPublicKey, backupPublicKeyPrefix)
+	if isOldKey {
+		return nil, errors.New("EMBERR_BACKUP_PUBLIC_KEY is an old type of age key: make a new key pair with age-keygen -pq, and set its public key, which starts with " + backupPublicKeyPrefix)
+	}
+	publicKey, err := age.ParseHybridRecipient(encodedPublicKey)
+	if err != nil {
+		return nil, errors.New("EMBERR_BACKUP_PUBLIC_KEY is not a valid age public key, which starts with " + backupPublicKeyPrefix)
+	}
+	return publicKey, nil
 }
 
 func decodeBase64Key(settingName string, encodedKey string, wantLength int) ([]byte, error) {
