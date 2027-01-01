@@ -52,7 +52,7 @@ func handleLogin(accounts *auth.Accounts) http.HandlerFunc {
 			return
 		}
 
-		token, keys, err := accounts.LogIn(r.Context(), email, loginKey, request.DeviceName)
+		token, keys, err := accounts.LogIn(r.Context(), email, loginKey, request.DeviceName, clientAddress(r.Context()))
 		if err != nil {
 			writeError(w, r, err)
 			return

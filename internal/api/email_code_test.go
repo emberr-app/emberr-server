@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
-	mathrand "math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -44,10 +43,10 @@ func TestEmailCodeAnswerIsTheSameForExistingAndUnknownEmails(t *testing.T) {
 		pool.Exec(context.Background(), `DELETE FROM accounts WHERE account_id = $1`, accountID)
 	})
 
-	clientAddress := fmt.Sprintf("[2001:db8::%x:%x]:4000", mathrand.Uint32(), mathrand.Uint32())
+	remoteAddress := randomClientAddress()
 	for _, purpose := range []string{"signup", "recover"} {
-		existingEmailResponse := requestEmailCode(router, clientAddress, existingEmail, purpose)
-		unknownEmailResponse := requestEmailCode(router, clientAddress, unknownEmail, purpose)
+		existingEmailResponse := requestEmailCode(router, remoteAddress, existingEmail, purpose)
+		unknownEmailResponse := requestEmailCode(router, remoteAddress, unknownEmail, purpose)
 
 		if existingEmailResponse.Code != http.StatusOK {
 			t.Errorf("%s for an existing email: status = %d, want %d", purpose, existingEmailResponse.Code, http.StatusOK)
@@ -87,6 +86,54 @@ func TestWrongCodeAnswerIsTheSameForExistingAndUnknownEmails(t *testing.T) {
 	requireSameWrongCodeAnswer(t, "recover", existingRecoverResponse, unknownRecoverResponse)
 }
 
+func TestServerWideCodeLimitGivesTheSameAnswerForExistingAndUnknownEmails(t *testing.T) {
+	const requestsThatLimitEachAddress = 50
+	const requestsThatBlockEveryAddress = 200
+	server := newTestServer(t)
+
+	account := server.signUp(t)
+	repeatingAddress := randomClientAddress()
+	firstResponse := requestEmailCode(server.router, repeatingAddress, randomTestEmail(), "signup")
+	if firstResponse.Code != http.StatusOK {
+		t.Fatalf("first request from the repeating address: status = %d, want %d", firstResponse.Code, http.StatusOK)
+	}
+	countedRequests := 2
+	server.requestCodesFromNewAddresses(t, requestsThatLimitEachAddress-countedRequests)
+
+	existingEmailResponse := requestEmailCode(server.router, repeatingAddress, account.email, "recover")
+	unknownEmailResponse := requestEmailCode(server.router, repeatingAddress, randomTestEmail(), "recover")
+	requireSameAnswer(t, "repeating address in stage 1", existingEmailResponse, unknownEmailResponse, http.StatusTooManyRequests)
+
+	existingEmailResponse = requestEmailCode(server.router, randomClientAddress(), account.email, "recover")
+	unknownEmailResponse = requestEmailCode(server.router, randomClientAddress(), randomTestEmail(), "recover")
+	requireSameAnswer(t, "new addresses in stage 1", existingEmailResponse, unknownEmailResponse, http.StatusOK)
+
+	countedRequests = requestsThatLimitEachAddress + 2
+	server.requestCodesFromNewAddresses(t, requestsThatBlockEveryAddress-1-countedRequests)
+	existingEmailResponse = requestEmailCode(server.router, randomClientAddress(), account.email, "recover")
+	unknownEmailResponse = requestEmailCode(server.router, randomClientAddress(), randomTestEmail(), "recover")
+	requireSameAnswer(t, "new addresses in stage 2", existingEmailResponse, unknownEmailResponse, http.StatusTooManyRequests)
+}
+
+func (server testServer) requestCodesFromNewAddresses(t *testing.T, count int) {
+	t.Helper()
+
+	for range count {
+		server.requestSignupCode(t, randomTestEmail())
+	}
+}
+
+func requireSameAnswer(t *testing.T, situation string, existingEmailResponse *httptest.ResponseRecorder, unknownEmailResponse *httptest.ResponseRecorder, wantStatus int) {
+	t.Helper()
+
+	if existingEmailResponse.Code != wantStatus || unknownEmailResponse.Code != wantStatus {
+		t.Fatalf("%s: existing email got %d, unknown email got %d, want %d", situation, existingEmailResponse.Code, unknownEmailResponse.Code, wantStatus)
+	}
+	if existingEmailResponse.Body.String() != unknownEmailResponse.Body.String() {
+		t.Fatalf("%s: existing email got %q, unknown email got %q", situation, existingEmailResponse.Body, unknownEmailResponse.Body)
+	}
+}
+
 func requireSameWrongCodeAnswer(t *testing.T, flow string, existingEmailResponse *httptest.ResponseRecorder, unknownEmailResponse *httptest.ResponseRecorder) {
 	t.Helper()
 
@@ -97,10 +144,10 @@ func requireSameWrongCodeAnswer(t *testing.T, flow string, existingEmailResponse
 	}
 }
 
-func requestEmailCode(router http.Handler, clientAddress string, email string, purpose string) *httptest.ResponseRecorder {
+func requestEmailCode(router http.Handler, remoteAddress string, email string, purpose string) *httptest.ResponseRecorder {
 	body := fmt.Sprintf(`{"email":%q,"purpose":%q}`, email, purpose)
 	request := httptest.NewRequest(http.MethodPost, emailCodePath, strings.NewReader(body))
-	request.RemoteAddr = clientAddress
+	request.RemoteAddr = remoteAddress
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, request)
 	return response

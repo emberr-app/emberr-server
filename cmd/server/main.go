@@ -78,6 +78,7 @@ func runServer() error {
 		Media:             sync.NewMedia(pool, blobStore),
 		MinimumAppVersion: settings.minimumAppVersion,
 		MaxItemBytes:      settings.maxItemBytes,
+		ClientIPHeader:    settings.clientIPHeader,
 	})
 
 	jobScheduler, err := jobs.StartScheduler(ctx, jobs.NewCleanup(pool, blobStore), jobs.NewTrialEnd(pool, mailSender, emailProtector))

@@ -23,6 +23,7 @@ const (
 
 type serverSettings struct {
 	httpPort         string
+	clientIPHeader   string
 	databaseHost     string
 	databasePort     string
 	databaseName     string
@@ -54,6 +55,7 @@ func loadSettings() (serverSettings, error) {
 
 	settings := serverSettings{
 		httpPort:         os.Getenv("EMBERR_HTTP_PORT"),
+		clientIPHeader:   os.Getenv("EMBERR_CLIENT_IP_HEADER"),
 		databaseHost:     readRequired("EMBERR_DB_HOST"),
 		databasePort:     readRequired("EMBERR_DB_PORT"),
 		databaseName:     readRequired("EMBERR_DB_NAME"),

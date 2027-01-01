@@ -68,24 +68,27 @@ func (accounts *Accounts) ChangePassword(ctx context.Context, accountID int64, c
 	return err
 }
 
-func (accounts *Accounts) SendChangeEmailCode(ctx context.Context, newEmail string) error {
-	return accounts.emailCodes.Send(ctx, newEmail, EmailCodeForChangeEmail)
+// SendChangeEmailCode emails a code to the new address, or quietly sends nothing when an account already uses it.
+func (accounts *Accounts) SendChangeEmailCode(ctx context.Context, newEmail string, clientAddress string) error {
+	return accounts.emailCodes.Send(ctx, newEmail, EmailCodeForChangeEmail, clientAddress)
 }
 
-func (accounts *Accounts) SendPasswordChangeCode(ctx context.Context, accountID int64) error {
+// SendPasswordChangeCode emails a code to the account's own address.
+func (accounts *Accounts) SendPasswordChangeCode(ctx context.Context, accountID int64, clientAddress string) error {
 	_, email, err := accounts.findAccountWithEmail(ctx, accountID)
 	if err != nil {
 		return err
 	}
-	return accounts.emailCodes.Send(ctx, email, EmailCodeForPasswordChange)
+	return accounts.emailCodes.Send(ctx, email, EmailCodeForPasswordChange, clientAddress)
 }
 
-func (accounts *Accounts) SendDeletionCode(ctx context.Context, accountID int64) error {
+// SendDeletionCode emails a code to the account's own address.
+func (accounts *Accounts) SendDeletionCode(ctx context.Context, accountID int64, clientAddress string) error {
 	_, email, err := accounts.findAccountWithEmail(ctx, accountID)
 	if err != nil {
 		return err
 	}
-	return accounts.emailCodes.Send(ctx, email, EmailCodeForAccountDeletion)
+	return accounts.emailCodes.Send(ctx, email, EmailCodeForAccountDeletion, clientAddress)
 }
 
 func (accounts *Accounts) ChangeEmail(ctx context.Context, accountID int64, newEmail string, code string) error {

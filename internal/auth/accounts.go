@@ -13,12 +13,13 @@ import (
 )
 
 const (
-	FakeSaltKeyLength  = 32
-	PasswordSaltLength = 16
-	DefaultMemLimit    = 64 << 20
-	DefaultOpsLimit    = 3
-	loginAttemptLimit  = 10
-	loginAttemptWindow = time.Hour
+	FakeSaltKeyLength                   = 32
+	PasswordSaltLength                  = 16
+	DefaultMemLimit                     = 64 << 20
+	DefaultOpsLimit                     = 3
+	loginAttemptLimitPerEmailAndAddress = 10
+	loginAttemptLimitPerEmail           = 100
+	loginAttemptWindow                  = time.Hour
 )
 
 const NewLoginNoticeSubject = "New login to your Emberr account"
@@ -103,8 +104,9 @@ func (accounts *Accounts) SignUp(ctx context.Context, signup Signup) (string, er
 	return token, nil
 }
 
-func (accounts *Accounts) LogIn(ctx context.Context, email string, loginKey []byte, deviceName string) (string, store.AccountKeys, error) {
-	record, err := accounts.checkLoginKey(ctx, email, loginKey)
+// LogIn checks the login key and returns a new session token with the locked keys.
+func (accounts *Accounts) LogIn(ctx context.Context, email string, loginKey []byte, deviceName string, clientAddress string) (string, store.AccountKeys, error) {
+	record, err := accounts.checkLoginKey(ctx, email, loginKey, clientAddress)
 	if err != nil {
 		return "", store.AccountKeys{}, err
 	}
@@ -130,14 +132,10 @@ func (accounts *Accounts) sendNewLoginNotice(ctx context.Context, email string, 
 	}()
 }
 
-func (accounts *Accounts) checkLoginKey(ctx context.Context, email string, loginKey []byte) (store.LoginRecord, error) {
+func (accounts *Accounts) checkLoginKey(ctx context.Context, email string, loginKey []byte, clientAddress string) (store.LoginRecord, error) {
 	emailHash := accounts.emailProtector.Hash(email)
-	allowed, err := accounts.rateLimits.CountAttempt(ctx, "login:"+emailHash, loginAttemptLimit, loginAttemptWindow, time.Now())
-	if err != nil {
+	if err := accounts.countLoginAttempt(ctx, emailHash, clientAddress); err != nil {
 		return store.LoginRecord{}, err
-	}
-	if !allowed {
-		return store.LoginRecord{}, ErrTooManyAttempts
 	}
 
 	record, found, err := accounts.accountTable.FindLoginRecord(ctx, emailHash)
@@ -156,4 +154,15 @@ func (accounts *Accounts) checkLoginKey(ctx context.Context, email string, login
 		return store.LoginRecord{}, ErrWrongLoginKey
 	}
 	return record, nil
+}
+
+func (accounts *Accounts) countLoginAttempt(ctx context.Context, emailHash string, clientAddress string) error {
+	now := time.Now()
+	emailKey := "login:" + emailHash
+	emailAndAddressKey := emailKey + ":" + clientAddress
+
+	if err := countOrRefuse(ctx, accounts.rateLimits, emailAndAddressKey, loginAttemptLimitPerEmailAndAddress, loginAttemptWindow, now); err != nil {
+		return err
+	}
+	return countOrRefuse(ctx, accounts.rateLimits, emailKey, loginAttemptLimitPerEmail, loginAttemptWindow, now)
 }

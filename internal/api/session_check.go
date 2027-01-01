@@ -9,10 +9,6 @@ import (
 
 const sessionTokenHeader = "X-Auth-Token"
 
-type contextKey int
-
-const signedInAccountIDKey contextKey = iota
-
 func requireSession(sessions *auth.Sessions, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		accountID, err := sessions.AccountForToken(r.Context(), r.Header.Get(sessionTokenHeader))
