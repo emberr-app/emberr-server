@@ -119,20 +119,36 @@ func (table SpaceTable) FindByClientSpaceID(ctx context.Context, ownerAccountID 
 	return space, true, nil
 }
 
-func (table SpaceTable) StoredItemSize(ctx context.Context, ownerAccountID int64, spaceRef int64, itemID string) (int64, error) {
-	var sizeBytes int64
-	err := table.pool.QueryRow(ctx,
-		`SELECT items.size_bytes FROM items JOIN spaces ON spaces.space_ref = items.space_ref
-		WHERE items.space_ref = $1 AND items.item_id = $2 AND spaces.owner_account_id = $3`,
-		spaceRef, itemID, ownerAccountID,
-	).Scan(&sizeBytes)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, nil
-	}
+// StoredItemSizes returns the sizes of the items that exist in the owner's space; missing ones are left out.
+func (table SpaceTable) StoredItemSizes(ctx context.Context, ownerAccountID int64, spaceRef int64, itemIDs []string) (map[string]int64, error) {
+	rows, err := table.pool.Query(ctx,
+		`SELECT items.item_id, items.size_bytes FROM items JOIN spaces ON spaces.space_ref = items.space_ref
+		WHERE items.space_ref = $1 AND items.item_id = ANY($2) AND spaces.owner_account_id = $3`,
+		spaceRef, itemIDs, ownerAccountID,
+	)
 	if err != nil {
-		return 0, fmt.Errorf("load stored item size: %w", err)
+		return nil, fmt.Errorf("load stored item sizes: %w", err)
 	}
-	return sizeBytes, nil
+	sizes := make(map[string]int64, len(itemIDs))
+	var itemID string
+	var sizeBytes int64
+	_, err = pgx.ForEachRow(rows, []any{&itemID, &sizeBytes}, func() error {
+		sizes[itemID] = sizeBytes
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read stored item sizes: %w", err)
+	}
+	return sizes, nil
+}
+
+// StoredItemSize returns the item's size, or 0 when the owner's space has no such item.
+func (table SpaceTable) StoredItemSize(ctx context.Context, ownerAccountID int64, spaceRef int64, itemID string) (int64, error) {
+	sizes, err := table.StoredItemSizes(ctx, ownerAccountID, spaceRef, []string{itemID})
+	if err != nil {
+		return 0, err
+	}
+	return sizes[itemID], nil
 }
 
 func (table SpaceTable) ListForOwner(ctx context.Context, ownerAccountID int64) ([]Space, error) {

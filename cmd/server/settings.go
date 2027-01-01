@@ -8,23 +8,17 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/emberr-app/emberr-server/internal/api"
 	"github.com/emberr-app/emberr-server/internal/auth"
 	"github.com/emberr-app/emberr-server/internal/blob"
 	"github.com/emberr-app/emberr-server/internal/email"
-	"github.com/emberr-app/emberr-server/internal/store"
 )
 
 const (
-	defaultHTTPPort          = "8080"
-	defaultSMTPSenderName    = "Emberr"
-	defaultMaxItemBytes      = 50 << 20
-	defaultTrialStorageBytes = 100 << 20
-	defaultTrialDays         = 14
-	maxTrialDays             = 36500
-	oneDay                   = 24 * time.Hour
+	defaultHTTPPort       = "8080"
+	defaultSMTPSenderName = "Emberr"
+	defaultMaxItemBytes   = 50 << 20
 )
 
 type serverSettings struct {
@@ -46,8 +40,6 @@ type serverSettings struct {
 
 	s3           blob.S3Settings
 	maxItemBytes int64
-
-	trial store.Trial
 }
 
 func loadSettings() (serverSettings, error) {
@@ -82,16 +74,16 @@ func loadSettings() (serverSettings, error) {
 			PublicEndpoint: os.Getenv("EMBERR_S3_PUBLIC_ENDPOINT"),
 			Region:         readRequired("EMBERR_S3_REGION"),
 			Bucket:         readRequired("EMBERR_S3_BUCKET"),
-			AccessKey:      readRequired("EMBERR_S3_ACCESS_KEY"),
-			SecretKey:      readRequired("EMBERR_S3_SECRET_KEY"),
+			AccessKey:      os.Getenv("EMBERR_S3_ACCESS_KEY"),
+			SecretKey:      os.Getenv("EMBERR_S3_SECRET_KEY"),
 			UsePathStyle:   true,
 		},
 		maxItemBytes: defaultMaxItemBytes,
-		trial:        store.Trial{StorageLimitBytes: defaultTrialStorageBytes, Length: defaultTrialDays * oneDay},
 	}
 	encodedEmailEncryptionKey := readRequired("EMBERR_KEY_ENCRYPTION")
 	encodedEmailHashKey := readRequired("EMBERR_KEY_HASH")
 	encodedFakeSaltKey := readRequired("EMBERR_KEY_FAKE_SALT")
+	missingNames = append(missingNames, missingS3KeyNames(settings.s3)...)
 	if len(missingNames) > 0 {
 		return serverSettings{}, fmt.Errorf("missing settings: %s", strings.Join(missingNames, ", "))
 	}
@@ -136,22 +128,6 @@ func loadSettings() (serverSettings, error) {
 		settings.maxItemBytes = parsedMaxItemBytes
 	}
 
-	if trialStorageBytes := os.Getenv("EMBERR_TRIAL_STORAGE_BYTES"); trialStorageBytes != "" {
-		parsedTrialStorageBytes, err := strconv.ParseInt(trialStorageBytes, 10, 64)
-		if err != nil || parsedTrialStorageBytes < 1 {
-			return serverSettings{}, fmt.Errorf("EMBERR_TRIAL_STORAGE_BYTES must be a whole number of 1 or more, got %q", trialStorageBytes)
-		}
-		settings.trial.StorageLimitBytes = parsedTrialStorageBytes
-	}
-
-	if trialDays := os.Getenv("EMBERR_TRIAL_DAYS"); trialDays != "" {
-		parsedTrialDays, err := strconv.Atoi(trialDays)
-		if err != nil || parsedTrialDays < 1 || parsedTrialDays > maxTrialDays {
-			return serverSettings{}, fmt.Errorf("EMBERR_TRIAL_DAYS must be a whole number from 1 to %d, got %q", maxTrialDays, trialDays)
-		}
-		settings.trial.Length = time.Duration(parsedTrialDays) * oneDay
-	}
-
 	if settings.httpPort == "" {
 		settings.httpPort = defaultHTTPPort
 	}
@@ -159,6 +135,16 @@ func loadSettings() (serverSettings, error) {
 		settings.smtp.SenderName = defaultSMTPSenderName
 	}
 	return settings, nil
+}
+
+func missingS3KeyNames(s3 blob.S3Settings) []string {
+	if s3.AccessKey == "" && s3.SecretKey != "" {
+		return []string{"EMBERR_S3_ACCESS_KEY"}
+	}
+	if s3.SecretKey == "" && s3.AccessKey != "" {
+		return []string{"EMBERR_S3_SECRET_KEY"}
+	}
+	return nil
 }
 
 func decodeBase64Key(settingName string, encodedKey string, wantLength int) ([]byte, error) {

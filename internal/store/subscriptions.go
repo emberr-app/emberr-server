@@ -4,21 +4,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/emberr-app/emberr-server/internal/plans"
 )
 
-const TrialPlan = "trial"
+var (
+	ErrAccountNotFound  = errors.New("no account has this email, nothing was changed")
+	ErrPaidSubscription = errors.New("this account has a subscription from a payment provider, nothing was changed")
+)
 
 type SubscriptionTable struct {
 	pool *pgxpool.Pool
-}
-
-type Trial struct {
-	StorageLimitBytes int64
-	Length            time.Duration
 }
 
 type Subscription struct {
@@ -34,6 +33,7 @@ type UploadAllowance struct {
 	StorageLimitBytes int64
 }
 
+// EndedTrial is a trial account whose cloud copy is still there; EmailsSentAt holds only emails sent since this trial ended.
 type EndedTrial struct {
 	AccountID           int64
 	ExpiresAt           int64
@@ -46,15 +46,62 @@ func NewSubscriptionTable(pool *pgxpool.Pool) SubscriptionTable {
 	return SubscriptionTable{pool: pool}
 }
 
-func insertTrial(ctx context.Context, tx pgx.Tx, accountID int64, trial Trial) error {
+func insertTrial(ctx context.Context, tx pgx.Tx, accountID int64) error {
 	_, err := tx.Exec(ctx,
 		`INSERT INTO subscriptions (account_id, plan, storage_limit_bytes, expires_at) VALUES ($1, $2, $3, now_utc_micro_seconds() + $4)`,
-		accountID, TrialPlan, trial.StorageLimitBytes, trial.Length.Microseconds(),
+		accountID, plans.Trial.Name, plans.Trial.StorageLimitBytes, plans.Trial.Length.Microseconds(),
 	)
 	if err != nil {
 		return fmt.Errorf("insert trial subscription: %w", err)
 	}
 	return nil
+}
+
+// ChangePlan starts the plan from today for the account with this email hash, unless a payment provider manages it.
+func (table SubscriptionTable) ChangePlan(ctx context.Context, emailHash string, plan plans.Plan) (Subscription, error) {
+	subscription := Subscription{Plan: plan.Name, StorageLimitBytes: plan.StorageLimitBytes}
+	err := pgx.BeginFunc(ctx, table.pool, func(tx pgx.Tx) error {
+		accountID, err := lockSubscriptionWithoutProvider(ctx, tx, emailHash)
+		if err != nil {
+			return err
+		}
+		err = tx.QueryRow(ctx,
+			`UPDATE subscriptions SET plan = $2, storage_limit_bytes = $3, expires_at = now_utc_micro_seconds() + $4, cloud_copy_removed_at = NULL
+			WHERE account_id = $1
+			RETURNING expires_at`,
+			accountID, plan.Name, plan.StorageLimitBytes, plan.Length.Microseconds(),
+		).Scan(&subscription.ExpiresAt)
+		if err != nil {
+			return fmt.Errorf("update subscription: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return Subscription{}, fmt.Errorf("change plan: %w", err)
+	}
+	return subscription, nil
+}
+
+func lockSubscriptionWithoutProvider(ctx context.Context, tx pgx.Tx, emailHash string) (int64, error) {
+	var accountID int64
+	var hasProvider bool
+	err := tx.QueryRow(ctx,
+		`SELECT subscriptions.account_id, subscriptions.provider IS NOT NULL
+		FROM subscriptions JOIN accounts ON accounts.account_id = subscriptions.account_id
+		WHERE accounts.email_hash = $1
+		FOR UPDATE OF subscriptions`,
+		emailHash,
+	).Scan(&accountID, &hasProvider)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrAccountNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("lock subscription: %w", err)
+	}
+	if hasProvider {
+		return 0, ErrPaidSubscription
+	}
+	return accountID, nil
 }
 
 func (table SubscriptionTable) Find(ctx context.Context, accountID int64) (Subscription, error) {
@@ -86,6 +133,7 @@ func (table SubscriptionTable) FindUploadAllowance(ctx context.Context, accountI
 	return allowance, nil
 }
 
+// ListEndedTrialsWithCloudCopy returns every ended trial whose cloud copy has not been removed.
 func (table SubscriptionTable) ListEndedTrialsWithCloudCopy(ctx context.Context) ([]EndedTrial, error) {
 	rows, err := table.pool.Query(ctx,
 		`SELECT subscriptions.account_id, subscriptions.expires_at, accounts.encrypted_email, accounts.encrypted_email_nonce,
@@ -93,11 +141,11 @@ func (table SubscriptionTable) ListEndedTrialsWithCloudCopy(ctx context.Context)
 			coalesce(array_agg(subscription_emails.sent_at) FILTER (WHERE subscription_emails.kind IS NOT NULL), '{}')
 		FROM subscriptions
 		JOIN accounts ON accounts.account_id = subscriptions.account_id
-		LEFT JOIN subscription_emails ON subscription_emails.account_id = subscriptions.account_id
+		LEFT JOIN subscription_emails ON subscription_emails.account_id = subscriptions.account_id AND subscription_emails.sent_at >= subscriptions.expires_at
 		WHERE subscriptions.plan = $1 AND subscriptions.cloud_copy_removed_at IS NULL AND subscriptions.expires_at <= now_utc_micro_seconds()
 		GROUP BY subscriptions.account_id, subscriptions.expires_at, accounts.encrypted_email, accounts.encrypted_email_nonce
 		ORDER BY subscriptions.account_id`,
-		TrialPlan,
+		plans.Trial.Name,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("list ended trials: %w", err)
@@ -121,10 +169,11 @@ func (table SubscriptionTable) ListEndedTrialsWithCloudCopy(ctx context.Context)
 	return endedTrials, nil
 }
 
+// RecordEmailSent saves that the email went out just now, replacing the time of an earlier trial's email of the same kind.
 func (table SubscriptionTable) RecordEmailSent(ctx context.Context, accountID int64, kind string) error {
 	_, err := table.pool.Exec(ctx,
 		`INSERT INTO subscription_emails (account_id, kind, sent_at) VALUES ($1, $2, now_utc_micro_seconds())
-		ON CONFLICT (account_id, kind) DO NOTHING`,
+		ON CONFLICT (account_id, kind) DO UPDATE SET sent_at = EXCLUDED.sent_at`,
 		accountID, kind,
 	)
 	if err != nil {

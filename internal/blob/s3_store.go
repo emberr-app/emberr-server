@@ -4,12 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials/ec2rolecreds"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
+const roleCredentialsTimeout = 10 * time.Second
+
+// S3Settings says how to reach the bucket; with both keys empty the EC2 machine's IAM role is used.
 type S3Settings struct {
 	Endpoint       string
 	PublicEndpoint string
@@ -26,16 +31,18 @@ type S3Store struct {
 	bucket    string
 }
 
-func NewS3Store(settings S3Settings) *S3Store {
-	staticCredentials := aws.CredentialsProviderFunc(func(ctx context.Context) (aws.Credentials, error) {
-		return aws.Credentials{AccessKeyID: settings.AccessKey, SecretAccessKey: settings.SecretKey}, nil
-	})
+// NewS3Store returns a store for the bucket, or an error when no keys are set and the machine has no usable IAM role.
+func NewS3Store(ctx context.Context, settings S3Settings) (*S3Store, error) {
+	credentialsProvider, err := newCredentialsProvider(ctx, settings)
+	if err != nil {
+		return nil, err
+	}
 	newClient := func(endpoint string) *s3.Client {
 		return s3.New(s3.Options{
 			Region:       settings.Region,
 			BaseEndpoint: aws.String(endpoint),
 			UsePathStyle: settings.UsePathStyle,
-			Credentials:  staticCredentials,
+			Credentials:  credentialsProvider,
 		})
 	}
 
@@ -47,7 +54,23 @@ func NewS3Store(settings S3Settings) *S3Store {
 		client:    newClient(settings.Endpoint),
 		presigner: s3.NewPresignClient(newClient(publicEndpoint)),
 		bucket:    settings.Bucket,
+	}, nil
+}
+
+func newCredentialsProvider(ctx context.Context, settings S3Settings) (aws.CredentialsProvider, error) {
+	if settings.AccessKey != "" {
+		return aws.CredentialsProviderFunc(func(ctx context.Context) (aws.Credentials, error) {
+			return aws.Credentials{AccessKeyID: settings.AccessKey, SecretAccessKey: settings.SecretKey}, nil
+		}), nil
 	}
+
+	roleCredentials := aws.NewCredentialsCache(ec2rolecreds.New())
+	fetchContext, cancelFetch := context.WithTimeout(ctx, roleCredentialsTimeout)
+	defer cancelFetch()
+	if _, err := roleCredentials.Retrieve(fetchContext); err != nil {
+		return nil, fmt.Errorf("EMBERR_S3_ACCESS_KEY and EMBERR_S3_SECRET_KEY are empty, and this machine gave no IAM role credentials: %w", err)
+	}
+	return roleCredentials, nil
 }
 
 func (store *S3Store) SignedUploadURL(ctx context.Context, objectKey string, sizeBytes int64) (string, error) {

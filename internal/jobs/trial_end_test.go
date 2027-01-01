@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/emberr-app/emberr-server/internal/auth"
+	"github.com/emberr-app/emberr-server/internal/plans"
 	"github.com/emberr-app/emberr-server/internal/store"
 	"github.com/emberr-app/emberr-server/internal/testutil"
 )
@@ -92,6 +93,82 @@ func TestLateFinalWarningPushesTheRemovalBackADayThenTheCloudCopyIsEmptied(t *te
 	}
 }
 
+func TestRestartedTrialGetsItsWarningsAgainBeforeItsCloudCopyIsRemoved(t *testing.T) {
+	trialEnd, pool, mailSender := newTestTrialEnd(t)
+	accountID := addEndedTrialAccount(t, pool, time.Now().Add(-75*oneDay))
+	for _, email := range trialEndEmails {
+		recordSentEmail(t, pool, accountID, email.kind, time.Now().Add(-75*oneDay+email.sendAfterTrialEnd))
+	}
+	addTestCloudCopy(t, pool, accountID)
+	changeTestPlan(t, pool, plans.Trial)
+
+	for _, email := range trialEndEmails {
+		setTrialEnd(t, pool, accountID, time.Now().Add(-email.sendAfterTrialEnd-time.Hour))
+		runTrialEnd(t, trialEnd)
+	}
+	setTrialEnd(t, pool, accountID, time.Now().Add(-cloudCopyRemovalDelay-time.Hour))
+	runTrialEnd(t, trialEnd)
+
+	var sentSubjects, wantSubjects []string
+	for _, sentMail := range mailSender.SentMails() {
+		sentSubjects = append(sentSubjects, sentMail.Subject)
+	}
+	for _, email := range trialEndEmails {
+		wantSubjects = append(wantSubjects, email.subject)
+	}
+	if !slices.Equal(sentSubjects, wantSubjects) {
+		t.Fatalf("emails after the restarted trial ended = %v, want each warning once: %v", sentSubjects, wantSubjects)
+	}
+	if cloudCopyRemoved(t, pool, accountID) || queryNumber(t, pool, `SELECT count(*) FROM spaces`) != 1 {
+		t.Fatal("the cloud copy was removed less than a day after the new final warning")
+	}
+
+	recordSentEmail(t, pool, accountID, finalWarningKind, time.Now().Add(-removalNoticeLength-time.Minute))
+	runTrialEnd(t, trialEnd)
+
+	if !cloudCopyRemoved(t, pool, accountID) {
+		t.Error("the cloud copy is still there a day after the new final warning")
+	}
+}
+
+func TestPlanChangedJustBeforeTheRemovalKeepsTheCloudCopy(t *testing.T) {
+	for _, plan := range plans.All {
+		t.Run(plan.Name, func(t *testing.T) {
+			trialEnd, pool, _ := newTestTrialEnd(t)
+			accountID := addEndedTrialAccount(t, pool, time.Now().Add(-40*oneDay))
+			addTestCloudCopy(t, pool, accountID)
+			subscription := changeTestPlan(t, pool, plan)
+
+			removed, err := trialEnd.accountTable.RemoveCloudCopy(t.Context(), accountID, cloudCopyRemovalDelay)
+
+			if err != nil || removed {
+				t.Fatalf("remove cloud copy after the plan change = %v, %v; want false and no error", removed, err)
+			}
+			for _, table := range []string{"spaces", "items", "media_locks", "media_files", "pending_uploads"} {
+				if rowCount := queryNumber(t, pool, `SELECT count(*) FROM `+table); rowCount != 1 {
+					t.Errorf("%d rows in %s, want the 1 from before", rowCount, table)
+				}
+			}
+			if queuedCount := queryNumber(t, pool, `SELECT count(*) FROM object_deletions`); queuedCount != 0 {
+				t.Errorf("%d objects queued for deletion, want 0", queuedCount)
+			}
+			if cloudCopyRemoved(t, pool, accountID) {
+				t.Error("cloud_copy_removed_at is set, want it empty")
+			}
+			savedSubscription, err := store.NewSubscriptionTable(pool).Find(t.Context(), accountID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if savedSubscription != subscription || savedSubscription.Plan != plan.Name || savedSubscription.StorageLimitBytes != plan.StorageLimitBytes {
+				t.Errorf("saved subscription = %+v, want plan %s with %d bytes", savedSubscription, plan.Name, plan.StorageLimitBytes)
+			}
+			if difference := time.Until(time.UnixMicro(savedSubscription.ExpiresAt).Add(-plan.Length)).Abs(); difference > time.Minute {
+				t.Errorf("plan ends %s from its expected end", difference)
+			}
+		})
+	}
+}
+
 func TestFailedTrialEndEmailIsNotRecorded(t *testing.T) {
 	trialEnd, pool, mailSender := newTestTrialEnd(t)
 	accountID := addEndedTrialAccount(t, pool, time.Now().Add(-time.Hour))
@@ -137,12 +214,30 @@ func addEndedTrialAccount(t *testing.T, pool *pgxpool.Pool, trialEndedAt time.Ti
 	}
 	_, err = pool.Exec(t.Context(),
 		`INSERT INTO subscriptions (account_id, plan, storage_limit_bytes, expires_at) VALUES ($1, $2, $3, $4)`,
-		accountID, store.TrialPlan, 100<<20, trialEndedAt.UnixMicro(),
+		accountID, plans.Trial.Name, plans.Trial.StorageLimitBytes, trialEndedAt.UnixMicro(),
 	)
 	if err != nil {
 		t.Fatalf("insert trial: %v", err)
 	}
 	return accountID
+}
+
+func changeTestPlan(t *testing.T, pool *pgxpool.Pool, plan plans.Plan) store.Subscription {
+	t.Helper()
+
+	subscription, err := store.NewSubscriptionTable(pool).ChangePlan(t.Context(), testEmailProtector.Hash(testTrialEmail), plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return subscription
+}
+
+func setTrialEnd(t *testing.T, pool *pgxpool.Pool, accountID int64, trialEndedAt time.Time) {
+	t.Helper()
+
+	if _, err := pool.Exec(t.Context(), `UPDATE subscriptions SET expires_at = $2 WHERE account_id = $1`, accountID, trialEndedAt.UnixMicro()); err != nil {
+		t.Fatalf("set trial end: %v", err)
+	}
 }
 
 func addTestCloudCopy(t *testing.T, pool *pgxpool.Pool, accountID int64) testCloudCopy {

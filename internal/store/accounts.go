@@ -9,6 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/emberr-app/emberr-server/internal/plans"
 )
 
 type AccountTable struct {
@@ -30,6 +32,7 @@ type AccountKeys struct {
 	EncryptedPrivateKeyNonce               string `json:"encryptedPrivateKeyNonce"`
 }
 
+// NewAccount holds everything a signup sends to be saved, plus its first session.
 type NewAccount struct {
 	EmailHash           string
 	EncryptedEmail      []byte
@@ -38,7 +41,6 @@ type NewAccount struct {
 	Keys                AccountKeys
 	SessionTokenHash    []byte
 	DeviceName          string
-	Trial               Trial
 }
 
 type LoginRecord struct {
@@ -78,6 +80,7 @@ const uniqueViolationCode = "23505"
 var (
 	ErrEmailHashTaken           = errors.New("email hash already belongs to an account")
 	ErrNoPasswordResetAllowance = errors.New("session may not reset the password without a code")
+	errCloudCopyNotRemovable    = errors.New("trial changed or its cloud copy is already removed")
 )
 
 const accountKeysColumns = `password_salt, mem_limit, ops_limit,
@@ -139,7 +142,7 @@ func (table AccountTable) CreateWithSession(ctx context.Context, account NewAcco
 			return fmt.Errorf("insert account keys: %w", err)
 		}
 
-		if err := insertTrial(ctx, tx, accountID, account.Trial); err != nil {
+		if err := insertTrial(ctx, tx, accountID); err != nil {
 			return err
 		}
 
@@ -352,7 +355,8 @@ func (table AccountTable) EraseAllData(ctx context.Context, accountID int64) err
 	return nil
 }
 
-func (table AccountTable) RemoveCloudCopy(ctx context.Context, accountID int64) error {
+// RemoveCloudCopy deletes the synced data of a trial that ended at least endedFor ago, and reports false when the account no longer has one.
+func (table AccountTable) RemoveCloudCopy(ctx context.Context, accountID int64, endedFor time.Duration) (bool, error) {
 	err := pgx.BeginFunc(ctx, table.pool, func(tx pgx.Tx) error {
 		if err := lockSpacesAndQueueEveryBlobForDeletionNow(ctx, tx, accountID); err != nil {
 			return err
@@ -366,14 +370,28 @@ func (table AccountTable) RemoveCloudCopy(ctx context.Context, accountID int64) 
 		if err != nil {
 			return fmt.Errorf("reset storage used: %w", err)
 		}
-		_, err = tx.Exec(ctx, `UPDATE subscriptions SET cloud_copy_removed_at = now_utc_micro_seconds() WHERE account_id = $1`, accountID)
-		if err != nil {
-			return fmt.Errorf("mark cloud copy removed: %w", err)
-		}
-		return nil
+		return markCloudCopyRemovedIfStillDue(ctx, tx, accountID, endedFor)
 	})
+	if errors.Is(err, errCloudCopyNotRemovable) {
+		return false, nil
+	}
 	if err != nil {
-		return fmt.Errorf("remove cloud copy: %w", err)
+		return false, fmt.Errorf("remove cloud copy: %w", err)
+	}
+	return true, nil
+}
+
+func markCloudCopyRemovedIfStillDue(ctx context.Context, tx pgx.Tx, accountID int64, endedFor time.Duration) error {
+	result, err := tx.Exec(ctx,
+		`UPDATE subscriptions SET cloud_copy_removed_at = now_utc_micro_seconds()
+		WHERE account_id = $1 AND plan = $2 AND cloud_copy_removed_at IS NULL AND expires_at <= now_utc_micro_seconds() - $3`,
+		accountID, plans.Trial.Name, endedFor.Microseconds(),
+	)
+	if err != nil {
+		return fmt.Errorf("mark cloud copy removed: %w", err)
+	}
+	if result.RowsAffected() == 0 {
+		return errCloudCopyNotRemovable
 	}
 	return nil
 }

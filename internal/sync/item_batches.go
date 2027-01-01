@@ -64,7 +64,7 @@ func (spaces *Spaces) CommitItems(ctx context.Context, accountID int64, spaceRef
 	return results, nil
 }
 
-// CreateUploadURLs hands out signed URLs for the blobs that fit the storage limit and returns a result per item id, which must be unique.
+// CreateUploadURLs hands out signed URLs for the blobs whose added size fits the storage limit and returns a result per item id, which must be unique.
 func (spaces *Spaces) CreateUploadURLs(ctx context.Context, accountID int64, spaceRef int64, requests []UploadRequest) (map[string]UploadURLResult, error) {
 	allowance, err := findActiveUploadAllowance(ctx, spaces.subscriptionTable, accountID)
 	if err != nil {
@@ -74,10 +74,16 @@ func (spaces *Spaces) CreateUploadURLs(ctx context.Context, accountID int64, spa
 		return nil, err
 	}
 
+	storedSizes, err := spaces.spaceTable.StoredItemSizes(ctx, accountID, spaceRef, requestedItemIDs(requests))
+	if err != nil {
+		return nil, err
+	}
+
 	results := make(map[string]UploadURLResult, len(requests))
 	var pendingUploads []store.PendingUpload
 	for _, request := range requests {
-		if err := checkFitsStorageLimit(allowance, request.SizeBytes); err != nil {
+		storageChange := request.SizeBytes - storedSizes[request.ItemID]
+		if err := checkFitsStorageLimit(allowance, storageChange); err != nil {
 			results[request.ItemID] = UploadURLResult{Refusal: err}
 			continue
 		}
@@ -85,7 +91,7 @@ func (spaces *Spaces) CreateUploadURLs(ctx context.Context, accountID int64, spa
 		if err != nil {
 			return nil, err
 		}
-		allowance.StorageUsedBytes += request.SizeBytes
+		allowance.StorageUsedBytes += storageChange
 		pendingUploads = append(pendingUploads, pendingUpload)
 		results[request.ItemID] = UploadURLResult{UploadURL: uploadURL}
 	}
@@ -96,6 +102,14 @@ func (spaces *Spaces) CreateUploadURLs(ctx context.Context, accountID int64, spa
 		return nil, err
 	}
 	return results, nil
+}
+
+func requestedItemIDs(requests []UploadRequest) []string {
+	itemIDs := make([]string, 0, len(requests))
+	for _, request := range requests {
+		itemIDs = append(itemIDs, request.ItemID)
+	}
+	return itemIDs
 }
 
 func (spaces *Spaces) refuseCommitsWithBadUpload(ctx context.Context, accountID int64, spaceRef int64, commits []ItemCommit, results map[string]ItemCommitResult) ([]ItemCommit, error) {

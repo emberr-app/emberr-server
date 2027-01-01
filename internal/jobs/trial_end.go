@@ -65,6 +65,7 @@ func NewTrialEnd(pool *pgxpool.Pool, mailSender auth.MailSender, emailProtector 
 	}
 }
 
+// WarnAndRemoveEndedTrials sends each ended trial its next due warning, then removes the cloud copies whose final warning has run out.
 func (trialEnd *TrialEnd) WarnAndRemoveEndedTrials(ctx context.Context) error {
 	endedTrials, err := trialEnd.subscriptionTable.ListEndedTrialsWithCloudCopy(ctx)
 	if err != nil {
@@ -87,16 +88,15 @@ func (trialEnd *TrialEnd) WarnAndRemoveEndedTrials(ctx context.Context) error {
 			}
 		}
 
-		if cloudCopyRemovalDue(endedTrial, now) {
-			if err := trialEnd.accountTable.RemoveCloudCopy(ctx, endedTrial.AccountID); err != nil {
-				if ctx.Err() != nil {
-					return fmt.Errorf("warn and remove ended trials: %w", ctx.Err())
-				}
-				failedRemovalCount++
-				lastFailure = err
-			} else {
-				removedCount++
+		removed, err := trialEnd.removeCloudCopyIfDue(ctx, endedTrial, now)
+		if err != nil {
+			if ctx.Err() != nil {
+				return fmt.Errorf("warn and remove ended trials: %w", ctx.Err())
 			}
+			failedRemovalCount++
+			lastFailure = err
+		} else if removed {
+			removedCount++
 		}
 	}
 
@@ -107,6 +107,13 @@ func (trialEnd *TrialEnd) WarnAndRemoveEndedTrials(ctx context.Context) error {
 		slog.Error("some trial end emails or removals failed, they are tried again on the next run", "failedEmails", failedSendCount, "failedRemovals", failedRemovalCount, "error", lastFailure)
 	}
 	return nil
+}
+
+func (trialEnd *TrialEnd) removeCloudCopyIfDue(ctx context.Context, endedTrial store.EndedTrial, now time.Time) (bool, error) {
+	if !cloudCopyRemovalDue(endedTrial, now) {
+		return false, nil
+	}
+	return trialEnd.accountTable.RemoveCloudCopy(ctx, endedTrial.AccountID, cloudCopyRemovalDelay)
 }
 
 func (trialEnd *TrialEnd) sendEmail(ctx context.Context, endedTrial store.EndedTrial, email trialEndEmail, now time.Time) error {
