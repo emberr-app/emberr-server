@@ -13,6 +13,8 @@ import (
 	"github.com/emberr-app/emberr-server/internal/testutil"
 )
 
+const testClientAddress = "203.0.113.5"
+
 func TestRightEmailCodePassesOnlyOnce(t *testing.T) {
 	emailCodes, mailSender := newTestEmailCodes(t)
 	email := newTestEmail()
@@ -87,7 +89,7 @@ func newTestEmail() string {
 func sendTestCode(t *testing.T, emailCodes *EmailCodes, mailSender *testutil.FakeMailSender, email string) string {
 	t.Helper()
 
-	if err := emailCodes.Send(t.Context(), email, EmailCodeForSignup); err != nil {
+	if err := emailCodes.Send(t.Context(), email, EmailCodeForSignup, testClientAddress); err != nil {
 		t.Fatalf("send code: %v", err)
 	}
 	sentMails := mailSender.SentMails()

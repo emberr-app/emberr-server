@@ -1,7 +1,6 @@
 package api
 
 import (
-	"net"
 	"net/http"
 	"strconv"
 	"time"
@@ -17,7 +16,7 @@ const (
 )
 
 func limitRequestsPerIP(rateLimits store.RateLimitTable, path string, next http.HandlerFunc) http.HandlerFunc {
-	limitKeyFor := func(r *http.Request) string { return "ip:" + clientIP(r) + ":" + path }
+	limitKeyFor := func(r *http.Request) string { return "ip:" + clientAddress(r.Context()) + ":" + path }
 	return limitRequests(rateLimits, limitKeyFor, requestsPerIP, ipLimitWindow, next)
 }
 
@@ -41,12 +40,4 @@ func limitRequests(rateLimits store.RateLimitTable, limitKeyFor func(r *http.Req
 		}
 		next(w, r)
 	}
-}
-
-func clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
 }

@@ -42,20 +42,24 @@ type MailSender interface {
 	Send(ctx context.Context, toEmail string, subject string, body string) error
 }
 
+// EmailCodes sends the 6-digit codes and checks the ones people type in.
 type EmailCodes struct {
 	codeTable      store.EmailCodeTable
 	accountTable   store.AccountTable
 	rateLimits     store.RateLimitTable
+	sendLimiter    *emailCodeSendLimiter
 	mailSender     MailSender
 	emailProtector EmailProtector
 	now            func() time.Time
 }
 
+// NewEmailCodes returns the email code service, which counts code requests for the whole server in memory.
 func NewEmailCodes(pool *pgxpool.Pool, mailSender MailSender, emailProtector EmailProtector) *EmailCodes {
 	return &EmailCodes{
 		codeTable:      store.NewEmailCodeTable(pool),
 		accountTable:   store.NewAccountTable(pool),
 		rateLimits:     store.NewRateLimitTable(pool),
+		sendLimiter:    &emailCodeSendLimiter{},
 		mailSender:     mailSender,
 		emailProtector: emailProtector,
 		now:            time.Now,
@@ -66,16 +70,19 @@ func (purpose EmailCodePurpose) isForExistingAccount() bool {
 	return purpose != EmailCodeForSignup && purpose != EmailCodeForChangeEmail
 }
 
-func (emailCodes *EmailCodes) Send(ctx context.Context, email string, purpose EmailCodePurpose) error {
+// Send emails a fresh code, or quietly sends nothing when the purpose does not fit whether the email has an account.
+func (emailCodes *EmailCodes) Send(ctx context.Context, email string, purpose EmailCodePurpose, clientAddress string) error {
 	email = NormalizeEmail(email)
 	emailHash := emailCodes.emailProtector.Hash(email)
 	now := emailCodes.now()
 
-	allowed, err := emailCodes.rateLimits.CountAttempt(ctx, "code:"+emailHash, emailCodeSendLimit, emailCodeSendWindow, now)
-	if err != nil {
+	if emailCodes.sendLimiter.wouldRefuse(clientAddress, now) {
+		return ErrTooManyAttempts
+	}
+	if err := countOrRefuse(ctx, emailCodes.rateLimits, "code:"+emailHash, emailCodeSendLimit, emailCodeSendWindow, now); err != nil {
 		return err
 	}
-	if !allowed {
+	if !emailCodes.sendLimiter.countIfAllowed(clientAddress, now) {
 		return ErrTooManyAttempts
 	}
 

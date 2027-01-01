@@ -34,7 +34,7 @@ func handleEmailCode(emailCodes *auth.EmailCodes) http.HandlerFunc {
 			return
 		}
 
-		if err := emailCodes.Send(r.Context(), email, purpose); err != nil {
+		if err := emailCodes.Send(r.Context(), email, purpose, clientAddress(r.Context())); err != nil {
 			writeError(w, r, err)
 			return
 		}

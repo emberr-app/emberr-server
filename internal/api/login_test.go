@@ -7,11 +7,13 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	mathrand "math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strconv"
 	"strings"
 	"testing"
@@ -36,6 +38,7 @@ type testServer struct {
 	pool           *pgxpool.Pool
 	emailProtector auth.EmailProtector
 	mailSender     *testutil.FakeMailSender
+	accounts       *auth.Accounts
 	sessions       *auth.Sessions
 	blobStore      *testutil.FakeBlobStore
 }
@@ -208,12 +211,40 @@ func TestSessionUnusedForMoreThan90DaysIsRefusedAndDeleted(t *testing.T) {
 	}
 }
 
-func TestRepeatedWrongLoginKeysAreRefused(t *testing.T) {
+func TestWrongLoginKeysBlockOnlyTheAddressThatSentThem(t *testing.T) {
 	server := newTestServer(t)
 	account := server.signUp(t)
-	wrongTriesAllowedPerHour := 10
+	loginKey, _ := base64.StdEncoding.DecodeString(account.loginKey)
+	wrongLoginKey := make([]byte, auth.LoginKeyLength)
+	strangerAddress := randomClientAddress()
+	countedStrangerAddress := addressForLimits(netip.MustParseAddrPort(strangerAddress).Addr())
+	wrongTriesAllowedPerAddress := 10
+	refusedTriesAboveTheEmailLimit := 101
 
-	for attempt := 1; attempt <= wrongTriesAllowedPerHour; attempt++ {
+	for _, email := range []string{randomTestEmail(), account.email} {
+		for range wrongTriesAllowedPerAddress {
+			if _, _, err := server.accounts.LogIn(t.Context(), email, wrongLoginKey, testDeviceName, countedStrangerAddress); !errors.Is(err, auth.ErrWrongLoginKey) {
+				t.Fatalf("wrong try = %v, want %v", err, auth.ErrWrongLoginKey)
+			}
+		}
+		for range refusedTriesAboveTheEmailLimit {
+			if _, _, err := server.accounts.LogIn(t.Context(), email, loginKey, testDeviceName, countedStrangerAddress); !errors.Is(err, auth.ErrTooManyAttempts) {
+				t.Fatalf("try after %d wrong ones = %v, want %v", wrongTriesAllowedPerAddress, err, auth.ErrTooManyAttempts)
+			}
+		}
+	}
+
+	request := loginRequest{Email: account.email, LoginKey: account.loginKey, DeviceName: testDeviceName}
+	requireErrorCode(t, server.sendFrom(strangerAddress, http.MethodPost, loginPath, "", request), http.StatusTooManyRequests, "TOO_MANY_REQUESTS")
+	server.logIn(t, account)
+}
+
+func TestWrongLoginKeysFromManyAddressesBlockTheEmail(t *testing.T) {
+	server := newTestServer(t)
+	account := server.signUp(t)
+	wrongTriesAllowedPerEmail := 100
+
+	for range wrongTriesAllowedPerEmail {
 		response := server.send(http.MethodPost, loginPath, loginRequest{Email: account.email, LoginKey: randomBase64(auth.LoginKeyLength), DeviceName: testDeviceName})
 		requireErrorCode(t, response, http.StatusUnauthorized, "INVALID_PASSWORD")
 	}
@@ -231,12 +262,13 @@ func newTestServer(t *testing.T) testServer {
 	emailProtector := auth.NewEmailProtector([auth.EmailEncryptionKeyLength]byte{1}, [auth.EmailHashKeyLength]byte{2})
 	mailSender := &testutil.FakeMailSender{}
 	emailCodes := auth.NewEmailCodes(pool, mailSender, emailProtector)
+	accounts := auth.NewAccounts(pool, emailCodes, emailProtector, [auth.FakeSaltKeyLength]byte{3})
 	sessions := auth.NewSessions(pool)
 	blobStore := &testutil.FakeBlobStore{}
 	router := NewRouter(Services{
 		Database:     pool,
 		EmailCodes:   emailCodes,
-		Accounts:     auth.NewAccounts(pool, emailCodes, emailProtector, [auth.FakeSaltKeyLength]byte{3}),
+		Accounts:     accounts,
 		Sessions:     sessions,
 		RateLimits:   store.NewRateLimitTable(pool),
 		Spaces:       sync.NewSpaces(pool, blobStore),
@@ -248,6 +280,7 @@ func newTestServer(t *testing.T) testServer {
 		pool:           pool,
 		emailProtector: emailProtector,
 		mailSender:     mailSender,
+		accounts:       accounts,
 		sessions:       sessions,
 		blobStore:      blobStore,
 	}
@@ -258,13 +291,17 @@ func (server testServer) send(method string, path string, body any) *httptest.Re
 }
 
 func (server testServer) sendSignedIn(method string, path string, token string, body any) *httptest.ResponseRecorder {
+	return server.sendFrom(randomClientAddress(), method, path, token, body)
+}
+
+func (server testServer) sendFrom(remoteAddress string, method string, path string, token string, body any) *httptest.ResponseRecorder {
 	var requestBody io.Reader = http.NoBody
 	if body != nil {
 		encodedBody, _ := json.Marshal(body)
 		requestBody = bytes.NewReader(encodedBody)
 	}
 	request := httptest.NewRequest(method, path, requestBody)
-	request.RemoteAddr = fmt.Sprintf("[2001:db8::%x:%x]:4000", mathrand.Uint32(), mathrand.Uint32())
+	request.RemoteAddr = remoteAddress
 	if token != "" {
 		request.Header.Set(sessionTokenHeader, token)
 	}
@@ -406,6 +443,10 @@ func requireErrorCode(t *testing.T, response *httptest.ResponseRecorder, wantSta
 
 func randomTestEmail() string {
 	return strings.ToLower(rand.Text()) + "@example.com"
+}
+
+func randomClientAddress() string {
+	return fmt.Sprintf("[2001:db8:%x:%x::1]:4000", mathrand.IntN(1<<16), mathrand.IntN(1<<16))
 }
 
 func randomBase64(length int) string {

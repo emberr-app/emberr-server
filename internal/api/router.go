@@ -8,6 +8,7 @@ import (
 	"github.com/emberr-app/emberr-server/internal/sync"
 )
 
+// Services holds everything the HTTP handlers need.
 type Services struct {
 	Database          DatabasePinger
 	EmailCodes        *auth.EmailCodes
@@ -18,8 +19,10 @@ type Services struct {
 	Media             *sync.Media
 	MinimumAppVersion AppVersion
 	MaxItemBytes      int64
+	ClientIPHeader    string
 }
 
+// NewRouter returns the handler for the health check and every versioned API route.
 func NewRouter(services Services) http.Handler {
 	versionedRoutes := http.NewServeMux()
 	versionedRoutes.HandleFunc("POST "+emailCodePath, limitRequestsPerIP(services.RateLimits, emailCodePath, handleEmailCode(services.EmailCodes)))
@@ -58,6 +61,6 @@ func NewRouter(services Services) http.Handler {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", handleHealth(services.Database))
-	mux.Handle("/v1/", requireSupportedAppVersion(services.MinimumAppVersion, versionedRoutes))
+	mux.Handle("/v1/", withClientAddress(services.ClientIPHeader, requireSupportedAppVersion(services.MinimumAppVersion, versionedRoutes)))
 	return mux
 }

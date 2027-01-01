@@ -35,9 +35,9 @@ func handleAccountEmailCode(accounts *auth.Accounts) http.HandlerFunc {
 		case auth.EmailCodeForChangeEmail:
 			err = sendChangeEmailCode(r.Context(), accounts, request.Email)
 		case auth.EmailCodeForAccountDeletion:
-			err = accounts.SendDeletionCode(r.Context(), signedInAccountID(r.Context()))
+			err = accounts.SendDeletionCode(r.Context(), signedInAccountID(r.Context()), clientAddress(r.Context()))
 		case auth.EmailCodeForPasswordChange:
-			err = accounts.SendPasswordChangeCode(r.Context(), signedInAccountID(r.Context()))
+			err = accounts.SendPasswordChangeCode(r.Context(), signedInAccountID(r.Context()), clientAddress(r.Context()))
 		default:
 			err = newBadRequestError("purpose must be change, delete or password")
 		}
@@ -54,7 +54,7 @@ func sendChangeEmailCode(ctx context.Context, accounts *auth.Accounts, rawNewEma
 	if err != nil {
 		return err
 	}
-	return accounts.SendChangeEmailCode(ctx, newEmail)
+	return accounts.SendChangeEmailCode(ctx, newEmail, clientAddress(ctx))
 }
 
 func handleChangeEmail(accounts *auth.Accounts) http.HandlerFunc {

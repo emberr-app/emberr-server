@@ -1,0 +1,15 @@
+# The error log would hold emails (in the web address) and session tokens, so the request is left out.
+{
+	log {
+		format filter {
+			wrap json
+			request delete
+		}
+	}
+}
+
+{$EMBERR_SITE_ADDRESS} {
+	reverse_proxy server:8080 {
+		header_up X-Real-IP {remote_host}
+	}
+}
