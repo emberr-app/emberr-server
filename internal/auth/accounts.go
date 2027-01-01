@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -50,7 +51,7 @@ type Accounts struct {
 	fakeSaltKey       [FakeSaltKeyLength]byte
 }
 
-// NewAccounts returns the account service, which starts every new account on the trial plan.
+// NewAccounts returns the account service, which lets only invited emails sign up.
 func NewAccounts(pool *pgxpool.Pool, emailCodes *EmailCodes, emailProtector EmailProtector, fakeSaltKey [FakeSaltKeyLength]byte) *Accounts {
 	return &Accounts{
 		accountTable:      store.NewAccountTable(pool),
@@ -81,7 +82,7 @@ func (accounts *Accounts) fakeSalt(email string) string {
 	return base64.StdEncoding.EncodeToString(hasher.Sum(nil))
 }
 
-// SignUp creates the account once its email code is right and returns the token of its first session.
+// SignUp creates the account of an invited email once its email code is right and returns the token of its first session.
 func (accounts *Accounts) SignUp(ctx context.Context, signup Signup) (string, error) {
 	if err := accounts.emailCodes.Check(ctx, signup.Email, EmailCodeForSignup, signup.Code); err != nil {
 		return "", err
@@ -98,6 +99,9 @@ func (accounts *Accounts) SignUp(ctx context.Context, signup Signup) (string, er
 		SessionTokenHash:    tokenHash,
 		DeviceName:          signup.DeviceName,
 	})
+	if errors.Is(err, store.ErrNotInvited) {
+		return "", ErrInviteOnly
+	}
 	if err != nil {
 		return "", err
 	}

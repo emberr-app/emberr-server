@@ -14,6 +14,7 @@ type Services struct {
 	EmailCodes        *auth.EmailCodes
 	Accounts          *auth.Accounts
 	Sessions          *auth.Sessions
+	Waitlist          *auth.Waitlist
 	RateLimits        store.RateLimitTable
 	Spaces            *sync.Spaces
 	Media             *sync.Media
@@ -30,6 +31,8 @@ func NewRouter(services Services) http.Handler {
 	versionedRoutes.HandleFunc("POST "+signupPath, limitRequestsPerIP(services.RateLimits, signupPath, handleSignup(services.Accounts)))
 	versionedRoutes.HandleFunc("POST "+loginPath, limitRequestsPerIP(services.RateLimits, loginPath, handleLogin(services.Accounts)))
 	versionedRoutes.HandleFunc("POST "+recoverPath, limitRequestsPerIP(services.RateLimits, recoverPath, handleRecover(services.Accounts)))
+	versionedRoutes.HandleFunc("OPTIONS "+waitlistPath, allowWebsite(handleWaitlistPreflight))
+	versionedRoutes.HandleFunc("POST "+waitlistPath, allowWebsite(limitWaitlistRequestsPerIP(services.RateLimits, handleJoinWaitlist(services.Waitlist))))
 
 	signedIn := func(handler http.HandlerFunc) http.Handler {
 		return requireSession(services.Sessions, handler)

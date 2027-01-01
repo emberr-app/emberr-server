@@ -43,6 +43,8 @@ func TestEmailCodeAnswerIsTheSameForExistingAndUnknownEmails(t *testing.T) {
 		pool.Exec(context.Background(), `DELETE FROM accounts WHERE account_id = $1`, accountID)
 	})
 
+	inviteTestEmail(t, pool, emailProtector, existingEmail)
+	inviteTestEmail(t, pool, emailProtector, unknownEmail)
 	remoteAddress := randomClientAddress()
 	for _, purpose := range []string{"signup", "recover"} {
 		existingEmailResponse := requestEmailCode(router, remoteAddress, existingEmail, purpose)
@@ -93,7 +95,9 @@ func TestServerWideCodeLimitGivesTheSameAnswerForExistingAndUnknownEmails(t *tes
 
 	account := server.signUp(t)
 	repeatingAddress := randomClientAddress()
-	firstResponse := requestEmailCode(server.router, repeatingAddress, randomTestEmail(), "signup")
+	firstEmail := randomTestEmail()
+	inviteTestEmail(t, server.pool, server.emailProtector, firstEmail)
+	firstResponse := requestEmailCode(server.router, repeatingAddress, firstEmail, "signup")
 	if firstResponse.Code != http.StatusOK {
 		t.Fatalf("first request from the repeating address: status = %d, want %d", firstResponse.Code, http.StatusOK)
 	}

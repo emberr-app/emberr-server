@@ -73,6 +73,7 @@ func runServer() error {
 		EmailCodes:        emailCodes,
 		Accounts:          auth.NewAccounts(pool, emailCodes, emailProtector, settings.fakeSaltKey),
 		Sessions:          auth.NewSessions(pool),
+		Waitlist:          auth.NewWaitlist(pool, mailSender, emailProtector),
 		RateLimits:        store.NewRateLimitTable(pool),
 		Spaces:            sync.NewSpaces(pool, blobStore),
 		Media:             sync.NewMedia(pool, blobStore),

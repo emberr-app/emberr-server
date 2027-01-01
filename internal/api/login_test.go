@@ -270,6 +270,7 @@ func newTestServer(t *testing.T) testServer {
 		EmailCodes:   emailCodes,
 		Accounts:     accounts,
 		Sessions:     sessions,
+		Waitlist:     auth.NewWaitlist(pool, mailSender, emailProtector),
 		RateLimits:   store.NewRateLimitTable(pool),
 		Spaces:       sync.NewSpaces(pool, blobStore),
 		Media:        sync.NewMedia(pool, blobStore),
@@ -339,6 +340,7 @@ func (server testServer) signUpWith(t *testing.T, request signupRequest) testAcc
 func (server testServer) requestSignupCode(t *testing.T, email string) {
 	t.Helper()
 
+	inviteTestEmail(t, server.pool, server.emailProtector, email)
 	response := server.send(http.MethodPost, emailCodePath, emailCodeRequest{Email: email, Purpose: string(auth.EmailCodeForSignup)})
 	if response.Code != http.StatusOK {
 		t.Fatalf("request signup code: status = %d %s, want 200", response.Code, response.Body)

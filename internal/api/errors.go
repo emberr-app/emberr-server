@@ -52,6 +52,7 @@ var (
 	errUpgradeRequired  = &apiError{Code: "UPGRADE_REQUIRED", Message: "this app version is too old, update the app", statusCode: http.StatusUpgradeRequired}
 	errSessionNotFound  = &apiError{Code: "NOT_FOUND", Message: "no such session on this account", statusCode: http.StatusNotFound}
 	errEmailAlreadyUsed = &apiError{Code: "EMAIL_ALREADY_USED", Message: "another account already uses this email", statusCode: http.StatusForbidden}
+	errInviteOnly       = &apiError{Code: "INVITE_ONLY", Message: "Emberr Cloud is invite-only for now", statusCode: http.StatusForbidden}
 	errSpaceNotFound    = &apiError{Code: "NOT_FOUND", Message: "no such space on this account", statusCode: http.StatusNotFound}
 	errItemNotFound     = &apiError{Code: "NOT_FOUND", Message: "no such item in this space", statusCode: http.StatusNotFound}
 	errMediaNotFound    = &apiError{Code: "NOT_FOUND", Message: "no such media file on this account", statusCode: http.StatusNotFound}
@@ -111,6 +112,8 @@ func apiErrorFor(err error) *apiError {
 		return errBadSessionID
 	case errors.Is(err, auth.ErrEmailAlreadyUsed):
 		return errEmailAlreadyUsed
+	case errors.Is(err, auth.ErrInviteOnly):
+		return errInviteOnly
 	case errors.Is(err, auth.ErrEmailCodeMissing):
 		return errMissingEmailCode
 	case errors.Is(err, sync.ErrSpaceNotFound):
