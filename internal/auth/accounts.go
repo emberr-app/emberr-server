@@ -37,6 +37,7 @@ type Signup struct {
 	Keys       store.AccountKeys
 }
 
+// Accounts signs people up, logs them in and manages their accounts.
 type Accounts struct {
 	accountTable      store.AccountTable
 	sessionTable      store.SessionTable
@@ -46,10 +47,10 @@ type Accounts struct {
 	mailSender        MailSender
 	emailProtector    EmailProtector
 	fakeSaltKey       [FakeSaltKeyLength]byte
-	trial             store.Trial
 }
 
-func NewAccounts(pool *pgxpool.Pool, emailCodes *EmailCodes, emailProtector EmailProtector, fakeSaltKey [FakeSaltKeyLength]byte, trial store.Trial) *Accounts {
+// NewAccounts returns the account service, which starts every new account on the trial plan.
+func NewAccounts(pool *pgxpool.Pool, emailCodes *EmailCodes, emailProtector EmailProtector, fakeSaltKey [FakeSaltKeyLength]byte) *Accounts {
 	return &Accounts{
 		accountTable:      store.NewAccountTable(pool),
 		sessionTable:      store.NewSessionTable(pool),
@@ -59,7 +60,6 @@ func NewAccounts(pool *pgxpool.Pool, emailCodes *EmailCodes, emailProtector Emai
 		mailSender:        emailCodes.mailSender,
 		emailProtector:    emailProtector,
 		fakeSaltKey:       fakeSaltKey,
-		trial:             trial,
 	}
 }
 
@@ -80,6 +80,7 @@ func (accounts *Accounts) fakeSalt(email string) string {
 	return base64.StdEncoding.EncodeToString(hasher.Sum(nil))
 }
 
+// SignUp creates the account once its email code is right and returns the token of its first session.
 func (accounts *Accounts) SignUp(ctx context.Context, signup Signup) (string, error) {
 	if err := accounts.emailCodes.Check(ctx, signup.Email, EmailCodeForSignup, signup.Code); err != nil {
 		return "", err
@@ -95,7 +96,6 @@ func (accounts *Accounts) SignUp(ctx context.Context, signup Signup) (string, er
 		Keys:                signup.Keys,
 		SessionTokenHash:    tokenHash,
 		DeviceName:          signup.DeviceName,
-		Trial:               accounts.trial,
 	})
 	if err != nil {
 		return "", err

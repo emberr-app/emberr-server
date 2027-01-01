@@ -3,20 +3,18 @@ package api
 import (
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
 
 	"github.com/emberr-app/emberr-server/internal/auth"
+	"github.com/emberr-app/emberr-server/internal/plans"
 	"github.com/emberr-app/emberr-server/internal/store"
 	"github.com/emberr-app/emberr-server/internal/sync"
 )
 
-const (
-	testTrialStorageBytes = 100 << 20
-	testTrialLength       = 14 * 24 * time.Hour
-	testStorageLimitBytes = 1000
-)
+const testStorageLimitBytes = 1000
 
 func TestSignupStartsATrialThatTheAccountDetailsShow(t *testing.T) {
 	server := newTestServer(t)
@@ -24,9 +22,9 @@ func TestSignupStartsATrialThatTheAccountDetailsShow(t *testing.T) {
 
 	subscription := server.accountDetails(t, account.token).Subscription
 
-	wantExpiresAt := time.Now().Add(testTrialLength)
-	if subscription.Plan != store.TrialPlan || subscription.StorageLimitBytes != testTrialStorageBytes || subscription.CloudCopyRemovedAt != nil {
-		t.Fatalf("subscription = %+v, want a %d byte trial not removed", subscription, testTrialStorageBytes)
+	wantExpiresAt := time.Now().Add(plans.Trial.Length)
+	if subscription.Plan != plans.Trial.Name || subscription.StorageLimitBytes != plans.Trial.StorageLimitBytes || subscription.CloudCopyRemovedAt != nil {
+		t.Fatalf("subscription = %+v, want a %d byte trial not removed", subscription, plans.Trial.StorageLimitBytes)
 	}
 	if difference := time.UnixMicro(subscription.ExpiresAt).Sub(wantExpiresAt).Abs(); difference > time.Minute {
 		t.Fatalf("trial ends %s, want about %s", time.UnixMicro(subscription.ExpiresAt), wantExpiresAt)
@@ -88,6 +86,51 @@ func TestAfterTheTrialEndsUploadsAreRefusedWhileReadsAndDeletesStillWork(t *test
 	server.requireRevision(t, "delete folder", server.sendSignedIn(http.MethodDelete, itemPath(space.SpaceRef, "folder"), account.token, deleteItemRequest{BaseRevision: folderRevision}))
 	if existingSpace := server.registerSpace(t, account.token, clientSpaceID, randomBase64(lockedKeyLength)); existingSpace.SpaceRef != space.SpaceRef {
 		t.Errorf("registering the existing space answered spaceRef %d, want %d", existingSpace.SpaceRef, space.SpaceRef)
+	}
+}
+
+func TestWithFullStorageASameSizeEditGetsAnUploadURLWhileABiggerOneIsRefused(t *testing.T) {
+	server := newTestServer(t)
+	account := server.signUp(t)
+	space := server.registerSpace(t, account.token, rand.Text(), randomBase64(lockedKeyLength))
+	server.commitTestNote(t, account.token, space.SpaceRef, "first")
+	server.commitTestNote(t, account.token, space.SpaceRef, "second")
+	server.setStorageLimit(t, account, testStorageLimitBytes)
+	server.setStorageUsed(t, account, testStorageLimitBytes+sync.StorageOverflowAboveLimit)
+
+	server.requestUploadURL(t, account.token, space.SpaceRef, "first", testBlobBytes)
+	biggerEdit := server.sendSignedIn(http.MethodPost, itemPath(space.SpaceRef, "first")+"/upload-urls", account.token, uploadURLRequest{SizeBytes: testBlobBytes + 1})
+	batchResults := server.requestUploadURLs(t, account.token, space.SpaceRef, []batchUploadItem{{"first", testBlobBytes}, {"second", testBlobBytes + 1}})
+
+	requireErrorCode(t, biggerEdit, http.StatusUpgradeRequired, "STORAGE_LIMIT_EXCEEDED")
+	if batchResults[0].Code != "" || batchResults[0].UploadURL == "" {
+		t.Errorf("same-size edit in a batch = %+v, want an upload URL", batchResults[0])
+	}
+	if batchResults[1].Code != "STORAGE_LIMIT_EXCEEDED" || batchResults[1].UploadURL != "" {
+		t.Errorf("bigger edit in a batch = %+v, want STORAGE_LIMIT_EXCEEDED and no URL", batchResults[1])
+	}
+}
+
+func TestChangePlanRefusesAProviderSubscriptionAndAnUnknownEmail(t *testing.T) {
+	server := newTestServer(t)
+	account := server.signUp(t)
+	if _, err := server.pool.Exec(t.Context(), `UPDATE subscriptions SET provider = 'test-provider' WHERE account_id = $1`, server.accountID(t, account.email)); err != nil {
+		t.Fatalf("set provider: %v", err)
+	}
+	subscriptionBefore := server.accountDetails(t, account.token).Subscription
+	subscriptionTable := store.NewSubscriptionTable(server.pool)
+
+	_, providerError := subscriptionTable.ChangePlan(t.Context(), server.emailProtector.Hash(account.email), plans.Beta)
+	_, unknownEmailError := subscriptionTable.ChangePlan(t.Context(), server.emailProtector.Hash(randomTestEmail()), plans.Beta)
+
+	if !errors.Is(providerError, store.ErrPaidSubscription) {
+		t.Errorf("change plan of a provider subscription: error = %v, want ErrPaidSubscription", providerError)
+	}
+	if !errors.Is(unknownEmailError, store.ErrAccountNotFound) {
+		t.Errorf("change plan of an unknown email: error = %v, want ErrAccountNotFound", unknownEmailError)
+	}
+	if subscriptionAfter := server.accountDetails(t, account.token).Subscription; subscriptionAfter != subscriptionBefore {
+		t.Errorf("subscription after the refusals = %+v, want it unchanged %+v", subscriptionAfter, subscriptionBefore)
 	}
 }
 

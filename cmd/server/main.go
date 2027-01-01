@@ -27,13 +27,21 @@ const shutdownTimeout = 10 * time.Second
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 
-	if err := run(); err != nil {
+	if len(os.Args) > 1 {
+		if err := runCommand(os.Args[1:], os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "Error:", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if err := runServer(); err != nil {
 		slog.Error("server stopped", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
+func runServer() error {
 	ctx, stopListeningForSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopListeningForSignals()
 
@@ -42,15 +50,11 @@ func run() error {
 		return err
 	}
 
-	pool, err := pgxpool.New(ctx, settings.databaseURL())
+	pool, err := openDatabase(ctx, settings)
 	if err != nil {
-		return fmt.Errorf("configure database pool: %w", err)
+		return err
 	}
 	defer pool.Close()
-
-	if err := pool.Ping(ctx); err != nil {
-		return fmt.Errorf("connect to database: %w", err)
-	}
 	slog.Info("connected to database")
 
 	if err := store.ApplyMigrations(pool, "migrations"); err != nil {
@@ -60,11 +64,14 @@ func run() error {
 	emailProtector := auth.NewEmailProtector(settings.emailEncryptionKey, settings.emailHashKey)
 	mailSender := email.NewSMTPSender(settings.smtp)
 	emailCodes := auth.NewEmailCodes(pool, mailSender, emailProtector)
-	blobStore := blob.NewS3Store(settings.s3)
+	blobStore, err := blob.NewS3Store(ctx, settings.s3)
+	if err != nil {
+		return err
+	}
 	router := api.NewRouter(api.Services{
 		Database:          pool,
 		EmailCodes:        emailCodes,
-		Accounts:          auth.NewAccounts(pool, emailCodes, emailProtector, settings.fakeSaltKey, settings.trial),
+		Accounts:          auth.NewAccounts(pool, emailCodes, emailProtector, settings.fakeSaltKey),
 		Sessions:          auth.NewSessions(pool),
 		RateLimits:        store.NewRateLimitTable(pool),
 		Spaces:            sync.NewSpaces(pool, blobStore),
@@ -109,4 +116,16 @@ func run() error {
 	}
 	slog.Info("server stopped cleanly")
 	return nil
+}
+
+func openDatabase(ctx context.Context, settings serverSettings) (*pgxpool.Pool, error) {
+	pool, err := pgxpool.New(ctx, settings.databaseURL())
+	if err != nil {
+		return nil, fmt.Errorf("configure database pool: %w", err)
+	}
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("connect to database: %w", err)
+	}
+	return pool, nil
 }

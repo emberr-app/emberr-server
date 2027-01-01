@@ -106,7 +106,11 @@ func (spaces *Spaces) Changes(ctx context.Context, accountID int64, spaceRef int
 
 // CreateUploadURL hands out a signed URL for uploading one version of an item's blob.
 func (spaces *Spaces) CreateUploadURL(ctx context.Context, accountID int64, spaceRef int64, itemID string, sizeBytes int64) (UploadURL, error) {
-	if err := checkUploadAllowed(ctx, spaces.subscriptionTable, accountID, sizeBytes); err != nil {
+	storedSize, err := spaces.spaceTable.StoredItemSize(ctx, accountID, spaceRef, itemID)
+	if err != nil {
+		return UploadURL{}, err
+	}
+	if err := checkUploadAllowed(ctx, spaces.subscriptionTable, accountID, sizeBytes-storedSize); err != nil {
 		return UploadURL{}, err
 	}
 	if err := spaces.requireOwnedSpace(ctx, accountID, spaceRef); err != nil {
