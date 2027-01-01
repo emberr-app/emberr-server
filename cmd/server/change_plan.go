@@ -15,21 +15,17 @@ import (
 )
 
 const (
-	changePlanCommand  = "change-plan"
-	changePlanTimeout  = 30 * time.Second
-	planEndDateLayout  = "2 January 2006 15:04 UTC"
-	bytesPerMebibyte   = 1 << 20
-	validCommandsUsage = "valid commands: " + changePlanCommand + " <plan>"
+	changePlanCommand = "change-plan"
+	changePlanTimeout = 30 * time.Second
+	planEndDateLayout = "2 January 2006 15:04 UTC"
+	bytesPerMebibyte  = 1 << 20
 )
 
-func runCommand(arguments []string, input io.Reader, output io.Writer) error {
-	if arguments[0] != changePlanCommand {
-		return errors.New("unknown command, " + validCommandsUsage)
-	}
-	if len(arguments) != 2 {
+func runChangePlan(planNames []string, input io.Reader, output io.Writer) error {
+	if len(planNames) != 1 {
 		return errors.New(changePlanCommand + " needs exactly one plan, " + validPlansUsage())
 	}
-	plan, found := findPlan(arguments[1])
+	plan, found := findPlan(planNames[0])
 	if !found {
 		return errors.New("unknown plan, " + validPlansUsage())
 	}
