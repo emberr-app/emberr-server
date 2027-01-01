@@ -17,7 +17,7 @@ const testClientAddress = "203.0.113.5"
 
 func TestRightEmailCodePassesOnlyOnce(t *testing.T) {
 	emailCodes, mailSender := newTestEmailCodes(t)
-	email := newTestEmail()
+	email := newInvitedTestEmail(t, emailCodes)
 	code := sendTestCode(t, emailCodes, mailSender, email)
 
 	if err := emailCodes.Check(t.Context(), email, EmailCodeForSignup, code); err != nil {
@@ -30,7 +30,7 @@ func TestRightEmailCodePassesOnlyOnce(t *testing.T) {
 
 func TestExpiredEmailCodeFails(t *testing.T) {
 	emailCodes, mailSender := newTestEmailCodes(t)
-	email := newTestEmail()
+	email := newInvitedTestEmail(t, emailCodes)
 	code := sendTestCode(t, emailCodes, mailSender, email)
 
 	emailCodes.now = func() time.Time { return time.Now().Add(emailCodeLifetime + time.Second) }
@@ -41,7 +41,7 @@ func TestExpiredEmailCodeFails(t *testing.T) {
 
 func TestTooManyWrongTriesLockTheCodeEvenForTheRightCode(t *testing.T) {
 	emailCodes, mailSender := newTestEmailCodes(t)
-	email := newTestEmail()
+	email := newInvitedTestEmail(t, emailCodes)
 	code := sendTestCode(t, emailCodes, mailSender, email)
 
 	for attempt := 1; attempt <= emailCodeWrongAttemptLimit; attempt++ {
@@ -56,7 +56,7 @@ func TestTooManyWrongTriesLockTheCodeEvenForTheRightCode(t *testing.T) {
 
 func TestNewEmailCodeReplacesTheOldOne(t *testing.T) {
 	emailCodes, mailSender := newTestEmailCodes(t)
-	email := newTestEmail()
+	email := newInvitedTestEmail(t, emailCodes)
 	oldCode := sendTestCode(t, emailCodes, mailSender, email)
 	newCode := sendTestCode(t, emailCodes, mailSender, email)
 	if oldCode == newCode {
@@ -80,6 +80,17 @@ func newTestEmailCodes(t *testing.T) (*EmailCodes, *testutil.FakeMailSender) {
 	}
 	mailSender := &testutil.FakeMailSender{}
 	return NewEmailCodes(pool, mailSender, NewEmailProtector(testEncryptionKey, testHashKey)), mailSender
+}
+
+func newInvitedTestEmail(t *testing.T, emailCodes *EmailCodes) string {
+	t.Helper()
+
+	email := newTestEmail()
+	err := emailCodes.waitlistTable.MarkInvited(t.Context(), emailCodes.emailProtector.Protect(email))
+	if err != nil {
+		t.Fatalf("invite the test email: %v", err)
+	}
+	return email
 }
 
 func newTestEmail() string {

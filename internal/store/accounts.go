@@ -112,8 +112,13 @@ func (table AccountTable) ExistsForEmailHash(ctx context.Context, emailHash stri
 	return exists, nil
 }
 
+// CreateWithSession uses up the email's invite and creates its account on the beta plan, or changes nothing when it has no invite.
 func (table AccountTable) CreateWithSession(ctx context.Context, account NewAccount) error {
 	err := pgx.BeginFunc(ctx, table.pool, func(tx pgx.Tx) error {
+		if err := useUpInvite(ctx, tx, account.EmailHash); err != nil {
+			return err
+		}
+
 		var accountID int64
 		err := tx.QueryRow(ctx,
 			`INSERT INTO accounts (email_hash, encrypted_email, encrypted_email_nonce) VALUES ($1, $2, $3) RETURNING account_id`,
@@ -142,7 +147,7 @@ func (table AccountTable) CreateWithSession(ctx context.Context, account NewAcco
 			return fmt.Errorf("insert account keys: %w", err)
 		}
 
-		if err := insertTrial(ctx, tx, accountID); err != nil {
+		if err := insertSubscription(ctx, tx, accountID, plans.Beta); err != nil {
 			return err
 		}
 

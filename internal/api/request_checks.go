@@ -3,7 +3,6 @@ package api
 import (
 	"encoding/base64"
 	"fmt"
-	"net/mail"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -11,10 +10,7 @@ import (
 	"github.com/emberr-app/emberr-server/internal/auth"
 )
 
-const (
-	maxEmailLength      = 254
-	maxDeviceNameLength = 100
-)
+const maxDeviceNameLength = 100
 
 var syncIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
@@ -23,8 +19,7 @@ func checkEmail(rawEmail string) (string, error) {
 	if email == "" {
 		return "", newBadRequestError("email is missing")
 	}
-	address, err := mail.ParseAddress(email)
-	if err != nil || address.Address != email || len(email) > maxEmailLength {
+	if !auth.IsValidEmail(email) {
 		return "", newBadRequestError("email is not a valid address")
 	}
 	return email, nil

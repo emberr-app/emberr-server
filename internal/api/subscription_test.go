@@ -16,9 +16,10 @@ import (
 
 const testStorageLimitBytes = 1000
 
-func TestSignupStartsATrialThatTheAccountDetailsShow(t *testing.T) {
+func TestAccountDetailsShowATrial(t *testing.T) {
 	server := newTestServer(t)
 	account := server.signUp(t)
+	server.moveToTrial(t, account)
 
 	subscription := server.accountDetails(t, account.token).Subscription
 
@@ -166,9 +167,19 @@ func (server testServer) setStorageUsed(t *testing.T, account testAccount, stora
 	}
 }
 
+func (server testServer) moveToTrial(t *testing.T, account testAccount) {
+	t.Helper()
+
+	_, err := store.NewSubscriptionTable(server.pool).ChangePlan(t.Context(), server.emailProtector.Hash(account.email), plans.Trial)
+	if err != nil {
+		t.Fatalf("move to the trial: %v", err)
+	}
+}
+
 func (server testServer) endTrial(t *testing.T, account testAccount) {
 	t.Helper()
 
+	server.moveToTrial(t, account)
 	_, err := server.pool.Exec(t.Context(), `UPDATE subscriptions SET expires_at = $2 WHERE account_id = $1`, server.accountID(t, account.email), time.Now().Add(-time.Hour).UnixMicro())
 	if err != nil {
 		t.Fatalf("end trial: %v", err)

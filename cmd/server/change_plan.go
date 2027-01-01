@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -55,9 +54,7 @@ func changePlan(plan plans.Plan, input io.Reader, output io.Writer) error {
 		return err
 	}
 
-	fmt.Fprint(output, "Account email: ")
-	email, err := readEmail(input)
-	fmt.Fprintln(output)
+	email, err := askEmail("Account email: ", input, output)
 	if err != nil {
 		return err
 	}
@@ -77,18 +74,6 @@ func changePlan(plan plans.Plan, input io.Reader, output io.Writer) error {
 	}
 	printSubscription(output, subscription)
 	return nil
-}
-
-func readEmail(input io.Reader) (string, error) {
-	line, err := bufio.NewReader(input).ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
-		return "", fmt.Errorf("read email: %w", err)
-	}
-	email := strings.TrimSpace(line)
-	if email == "" {
-		return "", errors.New("no email was given on standard input")
-	}
-	return email, nil
 }
 
 func printSubscription(output io.Writer, subscription store.Subscription) {

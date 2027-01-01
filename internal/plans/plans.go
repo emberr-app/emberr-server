@@ -11,10 +11,10 @@ type Plan struct {
 	Length            time.Duration
 }
 
-// Trial is the plan every new account starts with.
+// Trial is the free plan whose cloud copy is removed some time after it ends.
 var Trial = Plan{Name: "trial", StorageLimitBytes: 100 << 20, Length: 14 * oneDay}
 
-// Beta is the plan for invited testers, long enough that it never ends by itself.
+// Beta is the plan every invited tester starts with, long enough that it never ends by itself.
 var Beta = Plan{Name: "beta", StorageLimitBytes: 5 << 30, Length: 36500 * oneDay}
 
 // All lists every plan an account can be moved to.

@@ -46,13 +46,13 @@ func NewSubscriptionTable(pool *pgxpool.Pool) SubscriptionTable {
 	return SubscriptionTable{pool: pool}
 }
 
-func insertTrial(ctx context.Context, tx pgx.Tx, accountID int64) error {
+func insertSubscription(ctx context.Context, tx pgx.Tx, accountID int64, plan plans.Plan) error {
 	_, err := tx.Exec(ctx,
 		`INSERT INTO subscriptions (account_id, plan, storage_limit_bytes, expires_at) VALUES ($1, $2, $3, now_utc_micro_seconds() + $4)`,
-		accountID, plans.Trial.Name, plans.Trial.StorageLimitBytes, plans.Trial.Length.Microseconds(),
+		accountID, plan.Name, plan.StorageLimitBytes, plan.Length.Microseconds(),
 	)
 	if err != nil {
-		return fmt.Errorf("insert trial subscription: %w", err)
+		return fmt.Errorf("insert subscription: %w", err)
 	}
 	return nil
 }

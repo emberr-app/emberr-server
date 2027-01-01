@@ -70,7 +70,7 @@ func TestLastStepRefusesRequestsThatPassedTheFirstCheckTogether(t *testing.T) {
 
 func TestRequestsRefusedByTheEmailLimitAreNotCountedServerWide(t *testing.T) {
 	emailCodes, _ := newTestEmailCodes(t)
-	email := newTestEmail()
+	email := newInvitedTestEmail(t, emailCodes)
 
 	for range emailCodeSendLimit {
 		if err := emailCodes.Send(t.Context(), email, EmailCodeForSignup, testClientAddress); err != nil {
@@ -89,7 +89,7 @@ func TestRequestsRefusedServerWideDoNotUseUpTheEmailLimit(t *testing.T) {
 	emailCodes, _ := newTestEmailCodes(t)
 	now := time.Now()
 	emailCodes.now = func() time.Time { return now }
-	email := newTestEmail()
+	email := newInvitedTestEmail(t, emailCodes)
 	if !emailCodes.sendLimiter.countIfAllowed(testClientAddress, now) {
 		t.Fatal("the first request from the address was refused")
 	}

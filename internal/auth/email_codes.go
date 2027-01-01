@@ -46,6 +46,7 @@ type MailSender interface {
 type EmailCodes struct {
 	codeTable      store.EmailCodeTable
 	accountTable   store.AccountTable
+	waitlistTable  store.WaitlistTable
 	rateLimits     store.RateLimitTable
 	sendLimiter    *emailCodeSendLimiter
 	mailSender     MailSender
@@ -58,6 +59,7 @@ func NewEmailCodes(pool *pgxpool.Pool, mailSender MailSender, emailProtector Ema
 	return &EmailCodes{
 		codeTable:      store.NewEmailCodeTable(pool),
 		accountTable:   store.NewAccountTable(pool),
+		waitlistTable:  store.NewWaitlistTable(pool),
 		rateLimits:     store.NewRateLimitTable(pool),
 		sendLimiter:    &emailCodeSendLimiter{},
 		mailSender:     mailSender,
@@ -70,7 +72,7 @@ func (purpose EmailCodePurpose) isForExistingAccount() bool {
 	return purpose != EmailCodeForSignup && purpose != EmailCodeForChangeEmail
 }
 
-// Send emails a fresh code, or quietly sends nothing when the purpose does not fit whether the email has an account.
+// Send emails a fresh code, refuses signup without an invite, and quietly sends nothing when the purpose does not fit whether the email has an account.
 func (emailCodes *EmailCodes) Send(ctx context.Context, email string, purpose EmailCodePurpose, clientAddress string) error {
 	email = NormalizeEmail(email)
 	emailHash := emailCodes.emailProtector.Hash(email)
@@ -84,6 +86,12 @@ func (emailCodes *EmailCodes) Send(ctx context.Context, email string, purpose Em
 	}
 	if !emailCodes.sendLimiter.countIfAllowed(clientAddress, now) {
 		return ErrTooManyAttempts
+	}
+
+	if purpose == EmailCodeForSignup {
+		if err := emailCodes.requireInvite(ctx, emailHash); err != nil {
+			return err
+		}
 	}
 
 	accountExists, err := emailCodes.accountTable.ExistsForEmailHash(ctx, emailHash)
@@ -104,6 +112,17 @@ func (emailCodes *EmailCodes) Send(ctx context.Context, email string, purpose Em
 	body := "Your Emberr verification code is " + code + ".\n\nIt expires in 1 hour. If you did not ask for it, you can ignore this email.\n"
 	if err := emailCodes.mailSender.Send(ctx, email, subject, body); err != nil {
 		return fmt.Errorf("send email code: %w", err)
+	}
+	return nil
+}
+
+func (emailCodes *EmailCodes) requireInvite(ctx context.Context, emailHash string) error {
+	invited, err := emailCodes.waitlistTable.IsInvited(ctx, emailHash)
+	if err != nil {
+		return err
+	}
+	if !invited {
+		return ErrInviteOnly
 	}
 	return nil
 }
