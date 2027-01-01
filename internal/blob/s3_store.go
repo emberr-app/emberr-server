@@ -37,24 +37,25 @@ func NewS3Store(ctx context.Context, settings S3Settings) (*S3Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	newClient := func(endpoint string) *s3.Client {
-		return s3.New(s3.Options{
-			Region:       settings.Region,
-			BaseEndpoint: aws.String(endpoint),
-			UsePathStyle: settings.UsePathStyle,
-			Credentials:  credentialsProvider,
-		})
-	}
 
 	publicEndpoint := settings.PublicEndpoint
 	if publicEndpoint == "" {
 		publicEndpoint = settings.Endpoint
 	}
 	return &S3Store{
-		client:    newClient(settings.Endpoint),
-		presigner: s3.NewPresignClient(newClient(publicEndpoint)),
+		client:    newS3Client(settings, settings.Endpoint, credentialsProvider),
+		presigner: s3.NewPresignClient(newS3Client(settings, publicEndpoint, credentialsProvider)),
 		bucket:    settings.Bucket,
 	}, nil
+}
+
+func newS3Client(settings S3Settings, endpoint string, credentialsProvider aws.CredentialsProvider) *s3.Client {
+	return s3.New(s3.Options{
+		Region:       settings.Region,
+		BaseEndpoint: aws.String(endpoint),
+		UsePathStyle: settings.UsePathStyle,
+		Credentials:  credentialsProvider,
+	})
 }
 
 func newCredentialsProvider(ctx context.Context, settings S3Settings) (aws.CredentialsProvider, error) {
