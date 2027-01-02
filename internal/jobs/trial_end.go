@@ -14,7 +14,6 @@ import (
 )
 
 const (
-	oneDay                = 24 * time.Hour
 	cloudCopyRemovalDelay = 30 * oneDay
 	removalNoticeLength   = 24 * time.Hour
 	finalWarningKind      = "trial_ended_day_29"

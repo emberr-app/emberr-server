@@ -12,23 +12,30 @@ import (
 	"github.com/emberr-app/emberr-server/internal/sync"
 )
 
-const cleanupBatchSize = 1000
+const (
+	cleanupBatchSize         = 1000
+	signedOutDeviceRetention = 365 * oneDay
+)
 
+// Cleanup removes data and files that are no longer needed.
 type Cleanup struct {
-	spaceTable     store.SpaceTable
-	mediaTable     store.MediaTable
-	emailCodeTable store.EmailCodeTable
-	rateLimitTable store.RateLimitTable
-	blobStore      blob.Store
+	spaceTable           store.SpaceTable
+	mediaTable           store.MediaTable
+	emailCodeTable       store.EmailCodeTable
+	rateLimitTable       store.RateLimitTable
+	signedOutDeviceTable store.SignedOutDeviceTable
+	blobStore            blob.Store
 }
 
+// NewCleanup returns the cleanup jobs for the given database and file store.
 func NewCleanup(pool *pgxpool.Pool, blobStore blob.Store) *Cleanup {
 	return &Cleanup{
-		spaceTable:     store.NewSpaceTable(pool),
-		mediaTable:     store.NewMediaTable(pool),
-		emailCodeTable: store.NewEmailCodeTable(pool),
-		rateLimitTable: store.NewRateLimitTable(pool),
-		blobStore:      blobStore,
+		spaceTable:           store.NewSpaceTable(pool),
+		mediaTable:           store.NewMediaTable(pool),
+		emailCodeTable:       store.NewEmailCodeTable(pool),
+		rateLimitTable:       store.NewRateLimitTable(pool),
+		signedOutDeviceTable: store.NewSignedOutDeviceTable(pool),
+		blobStore:            blobStore,
 	}
 }
 
@@ -140,6 +147,19 @@ func (cleanup *Cleanup) RemoveExpiredCodesAndRateLimits(ctx context.Context) err
 
 	if deletedCodes > 0 || deletedRateLimits > 0 {
 		slog.Info("removed expired email codes and rate limits", "emailCodes", deletedCodes, "rateLimits", deletedRateLimits)
+	}
+	return nil
+}
+
+// RemoveOldSignedOutDevices deletes the records of devices that were signed out more than a year ago.
+func (cleanup *Cleanup) RemoveOldSignedOutDevices(ctx context.Context) error {
+	deletedCount, err := cleanup.signedOutDeviceTable.DeleteOlderThan(ctx, signedOutDeviceRetention)
+	if err != nil {
+		return err
+	}
+
+	if deletedCount > 0 {
+		slog.Info("removed old signed-out devices", "deleted", deletedCount)
 	}
 	return nil
 }
