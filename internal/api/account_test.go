@@ -49,7 +49,7 @@ func TestSessionListMarksTheCurrentSessionAndShowsNoTokens(t *testing.T) {
 	}
 }
 
-func TestSignedOutSessionTokenStopsWorking(t *testing.T) {
+func TestSignedOutDeviceIsToldSoWhileTheOtherKeepsWorking(t *testing.T) {
 	server := newTestServer(t)
 	account := server.signUp(t)
 	otherToken := server.newSession(t, account)
@@ -59,7 +59,7 @@ func TestSignedOutSessionTokenStopsWorking(t *testing.T) {
 		t.Fatalf("sign out session: status = %d %s, want 200", response.Code, response.Body)
 	}
 
-	requireErrorCode(t, server.checkSession(otherToken), http.StatusUnauthorized, "INVALID_TOKEN")
+	requireErrorCode(t, server.checkSession(otherToken), http.StatusUnauthorized, "DEVICE_SIGNED_OUT")
 	if check := server.checkSession(account.token); check.Code != http.StatusOK {
 		t.Fatalf("the session that signed the other out was refused: %d %s", check.Code, check.Body)
 	}
@@ -94,7 +94,7 @@ func TestChangePasswordReplacesTheLoginKeyAndSignsOutOtherSessions(t *testing.T)
 	requireErrorCode(t, oldKeyResponse, http.StatusUnauthorized, "INVALID_PASSWORD")
 	server.logIn(t, testAccount{email: account.email, loginKey: change.LoginKey})
 
-	requireErrorCode(t, server.checkSession(otherToken), http.StatusUnauthorized, "INVALID_TOKEN")
+	requireErrorCode(t, server.checkSession(otherToken), http.StatusUnauthorized, "DEVICE_SIGNED_OUT")
 	if check := server.checkSession(account.token); check.Code != http.StatusOK {
 		t.Fatalf("the session that changed the password was signed out: %d %s", check.Code, check.Body)
 	}
@@ -316,7 +316,7 @@ func TestDeleteAccountRemovesItsRowsAndSignsOutEveryDevice(t *testing.T) {
 		}
 	}
 	for _, token := range []string{account.token, otherToken} {
-		requireErrorCode(t, server.checkSession(token), http.StatusUnauthorized, "INVALID_TOKEN")
+		requireErrorCode(t, server.checkSession(token), http.StatusUnauthorized, "DEVICE_SIGNED_OUT")
 	}
 }
 

@@ -49,6 +49,7 @@ var (
 	errWrongEmailCode   = &apiError{Code: "INCORRECT_CODE", Message: "the email code is wrong", statusCode: http.StatusUnauthorized}
 	errExpiredEmailCode = &apiError{Code: "EXPIRED_CODE", Message: "the email code has expired, ask for a new one", statusCode: http.StatusGone}
 	errInvalidToken     = &apiError{Code: "INVALID_TOKEN", Message: "sign in again", statusCode: http.StatusUnauthorized}
+	errDeviceSignedOut  = &apiError{Code: "DEVICE_SIGNED_OUT", Message: "this device was signed out", statusCode: http.StatusUnauthorized}
 	errUpgradeRequired  = &apiError{Code: "UPGRADE_REQUIRED", Message: "this app version is too old, update the app", statusCode: http.StatusUpgradeRequired}
 	errSessionNotFound  = &apiError{Code: "NOT_FOUND", Message: "no such session on this account", statusCode: http.StatusNotFound}
 	errEmailAlreadyUsed = &apiError{Code: "EMAIL_ALREADY_USED", Message: "another account already uses this email", statusCode: http.StatusForbidden}
@@ -106,6 +107,8 @@ func apiErrorFor(err error) *apiError {
 		return errExpiredEmailCode
 	case errors.Is(err, auth.ErrInvalidSession):
 		return errInvalidToken
+	case errors.Is(err, auth.ErrDeviceSignedOut):
+		return errDeviceSignedOut
 	case errors.Is(err, auth.ErrSessionNotFound):
 		return errSessionNotFound
 	case errors.Is(err, auth.ErrMalformedSessionID):

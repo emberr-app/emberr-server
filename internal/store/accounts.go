@@ -193,35 +193,22 @@ func (table AccountTable) Find(ctx context.Context, accountID int64) (Account, b
 	return account, true, nil
 }
 
+// ChangePassword saves the new login key and password keys, and signs out every other session when asked to.
 func (table AccountTable) ChangePassword(ctx context.Context, change PasswordChange) error {
 	err := pgx.BeginFunc(ctx, table.pool, func(tx pgx.Tx) error {
+		if err := lockAccount(ctx, tx, change.AccountID); err != nil {
+			return err
+		}
 		if change.UsesPasswordResetAllowance {
-			allowanceResult, err := tx.Exec(ctx,
-				`UPDATE sessions SET password_reset_until = NULL
-				WHERE token_hash = $1 AND account_id = $2 AND password_reset_until > $3`,
-				change.CurrentTokenHash, change.AccountID, change.ChangedAt.UnixMicro(),
-			)
-			if err != nil {
-				return fmt.Errorf("use password reset allowance: %w", err)
+			if err := usePasswordResetAllowance(ctx, tx, change); err != nil {
+				return err
 			}
-			if allowanceResult.RowsAffected() == 0 {
-				return ErrNoPasswordResetAllowance
-			}
+		}
+		if err := updatePasswordKeys(ctx, tx, change); err != nil {
+			return err
 		}
 
-		keys := change.Keys
-		_, err := tx.Exec(ctx,
-			`UPDATE account_keys SET
-				password_salt = $2, mem_limit = $3, ops_limit = $4, login_key_hash = $5,
-				encrypted_master_key = $6, encrypted_master_key_nonce = $7
-			WHERE account_id = $1`,
-			change.AccountID, keys.PasswordSalt, keys.MemLimit, keys.OpsLimit, change.LoginKeyHash,
-			keys.EncryptedMasterKey, keys.EncryptedMasterKeyNonce,
-		)
-		if err != nil {
-			return fmt.Errorf("update account keys: %w", err)
-		}
-		_, err = tx.Exec(ctx, `UPDATE sessions SET password_reset_until = NULL WHERE account_id = $1 AND password_reset_until IS NOT NULL`, change.AccountID)
+		_, err := tx.Exec(ctx, `UPDATE sessions SET password_reset_until = NULL WHERE account_id = $1 AND password_reset_until IS NOT NULL`, change.AccountID)
 		if err != nil {
 			return fmt.Errorf("clear password reset allowances: %w", err)
 		}
@@ -229,14 +216,50 @@ func (table AccountTable) ChangePassword(ctx context.Context, change PasswordCha
 			return nil
 		}
 
-		_, err = tx.Exec(ctx, `DELETE FROM sessions WHERE account_id = $1 AND token_hash <> $2`, change.AccountID, change.CurrentTokenHash)
-		if err != nil {
-			return fmt.Errorf("sign out other sessions: %w", err)
-		}
-		return nil
+		_, err = signOutSessions(ctx, tx, `account_id = $1 AND token_hash <> $2`, change.AccountID, change.CurrentTokenHash)
+		return err
 	})
 	if err != nil {
 		return fmt.Errorf("change password: %w", err)
+	}
+	return nil
+}
+
+func lockAccount(ctx context.Context, tx pgx.Tx, accountID int64) error {
+	_, err := tx.Exec(ctx, `SELECT account_id FROM accounts WHERE account_id = $1 FOR UPDATE`, accountID)
+	if err != nil {
+		return fmt.Errorf("lock account: %w", err)
+	}
+	return nil
+}
+
+func usePasswordResetAllowance(ctx context.Context, tx pgx.Tx, change PasswordChange) error {
+	result, err := tx.Exec(ctx,
+		`UPDATE sessions SET password_reset_until = NULL
+		WHERE token_hash = $1 AND account_id = $2 AND password_reset_until > $3`,
+		change.CurrentTokenHash, change.AccountID, change.ChangedAt.UnixMicro(),
+	)
+	if err != nil {
+		return fmt.Errorf("use password reset allowance: %w", err)
+	}
+	if result.RowsAffected() == 0 {
+		return ErrNoPasswordResetAllowance
+	}
+	return nil
+}
+
+func updatePasswordKeys(ctx context.Context, tx pgx.Tx, change PasswordChange) error {
+	keys := change.Keys
+	_, err := tx.Exec(ctx,
+		`UPDATE account_keys SET
+			password_salt = $2, mem_limit = $3, ops_limit = $4, login_key_hash = $5,
+			encrypted_master_key = $6, encrypted_master_key_nonce = $7
+		WHERE account_id = $1`,
+		change.AccountID, keys.PasswordSalt, keys.MemLimit, keys.OpsLimit, change.LoginKeyHash,
+		keys.EncryptedMasterKey, keys.EncryptedMasterKeyNonce,
+	)
+	if err != nil {
+		return fmt.Errorf("update account keys: %w", err)
 	}
 	return nil
 }
@@ -256,9 +279,17 @@ func (table AccountTable) UpdateEmail(ctx context.Context, accountID int64, emai
 	return nil
 }
 
+// Delete removes the account with everything it owns and records each of its sessions as signed out.
 func (table AccountTable) Delete(ctx context.Context, accountID int64) error {
 	err := pgx.BeginFunc(ctx, table.pool, func(tx pgx.Tx) error {
 		if err := lockSpacesAndQueueEveryBlobForDeletionNow(ctx, tx, accountID); err != nil {
+			return err
+		}
+
+		if err := lockAccount(ctx, tx, accountID); err != nil {
+			return err
+		}
+		if _, err := signOutSessions(ctx, tx, `account_id = $1`, accountID); err != nil {
 			return err
 		}
 

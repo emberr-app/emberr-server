@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"bytes"
 	"errors"
 	"testing"
 	"time"
@@ -192,6 +193,24 @@ func TestUnusedJobLowersStorageOnlyForAFileThatStillCounts(t *testing.T) {
 	}
 }
 
+func TestSignedOutDeviceRecordIsDeletedAfterAYearWhileANewerOneStays(t *testing.T) {
+	cleanup, pool, _ := newTestCleanup(t)
+	oldTokenHash, newerTokenHash := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32)
+	addSignedOutDevice(t, pool, oldTokenHash, time.Now().Add(-366*oneDay))
+	addSignedOutDevice(t, pool, newerTokenHash, time.Now().Add(-364*oneDay))
+
+	if err := cleanup.RemoveOldSignedOutDevices(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if isSignedOutDevice(t, pool, oldTokenHash) {
+		t.Error("the record older than a year is still there")
+	}
+	if !isSignedOutDevice(t, pool, newerTokenHash) {
+		t.Error("the record younger than a year was deleted")
+	}
+}
+
 func newTestCleanup(t *testing.T) (*Cleanup, *pgxpool.Pool, *testutil.FakeBlobStore) {
 	t.Helper()
 
@@ -301,4 +320,23 @@ func markMediaFileUnusedSince(t *testing.T, pool *pgxpool.Pool, mediaID string, 
 	if _, err := pool.Exec(t.Context(), `UPDATE media_files SET unused_since = $2 WHERE media_id = $1`, mediaID, unusedSince.UnixMicro()); err != nil {
 		t.Fatalf("mark media file unused: %v", err)
 	}
+}
+
+func addSignedOutDevice(t *testing.T, pool *pgxpool.Pool, tokenHash []byte, signedOutAt time.Time) {
+	t.Helper()
+
+	_, err := pool.Exec(t.Context(), `INSERT INTO signed_out_devices (token_hash, signed_out_at) VALUES ($1, $2)`, tokenHash, signedOutAt.UnixMicro())
+	if err != nil {
+		t.Fatalf("insert signed-out device: %v", err)
+	}
+}
+
+func isSignedOutDevice(t *testing.T, pool *pgxpool.Pool, tokenHash []byte) bool {
+	t.Helper()
+
+	signedOut, err := store.NewSignedOutDeviceTable(pool).Contains(t.Context(), tokenHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signedOut
 }

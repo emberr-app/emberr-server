@@ -16,12 +16,12 @@ import (
 
 const (
 	sessionTokenLength            = 32
-	sessionIdleLimit              = 90 * 24 * time.Hour
 	sessionLastUsedUpdateInterval = time.Minute
 )
 
 var (
-	ErrInvalidSession     = errors.New("invalid or expired session")
+	ErrInvalidSession     = errors.New("invalid session")
+	ErrDeviceSignedOut    = errors.New("device was signed out on purpose")
 	ErrSessionNotFound    = errors.New("session not found")
 	ErrMalformedSessionID = errors.New("malformed session id")
 )
@@ -34,12 +34,18 @@ type SessionDetails struct {
 	IsCurrent  bool   `json:"isCurrent"`
 }
 
+// Sessions checks, lists and ends the sessions of signed-in devices.
 type Sessions struct {
-	sessionTable store.SessionTable
+	sessionTable         store.SessionTable
+	signedOutDeviceTable store.SignedOutDeviceTable
 }
 
+// NewSessions returns the session service on the given database.
 func NewSessions(pool *pgxpool.Pool) *Sessions {
-	return &Sessions{sessionTable: store.NewSessionTable(pool)}
+	return &Sessions{
+		sessionTable:         store.NewSessionTable(pool),
+		signedOutDeviceTable: store.NewSignedOutDeviceTable(pool),
+	}
 }
 
 func newSessionToken() (string, []byte) {
@@ -54,6 +60,7 @@ func hashSessionToken(token string) []byte {
 	return tokenHash[:]
 }
 
+// AccountForToken returns the token's account, ErrDeviceSignedOut when its session was ended on purpose, or ErrInvalidSession when nothing is known about it.
 func (sessions *Sessions) AccountForToken(ctx context.Context, token string) (int64, error) {
 	if token == "" {
 		return 0, ErrInvalidSession
@@ -64,18 +71,11 @@ func (sessions *Sessions) AccountForToken(ctx context.Context, token string) (in
 		return 0, err
 	}
 	if !found {
-		return 0, ErrInvalidSession
+		return 0, sessions.errorForMissingSession(ctx, tokenHash)
 	}
 
 	now := time.Now()
-	unusedFor := now.Sub(session.LastUsedAt)
-	if unusedFor > sessionIdleLimit {
-		if err := sessions.sessionTable.Delete(ctx, tokenHash); err != nil {
-			return 0, err
-		}
-		return 0, ErrInvalidSession
-	}
-	if unusedFor >= sessionLastUsedUpdateInterval {
+	if now.Sub(session.LastUsedAt) >= sessionLastUsedUpdateInterval {
 		if err := sessions.sessionTable.MarkUsed(ctx, tokenHash, now); err != nil {
 			return 0, err
 		}
@@ -83,8 +83,20 @@ func (sessions *Sessions) AccountForToken(ctx context.Context, token string) (in
 	return session.AccountID, nil
 }
 
+func (sessions *Sessions) errorForMissingSession(ctx context.Context, tokenHash []byte) error {
+	signedOut, err := sessions.signedOutDeviceTable.Contains(ctx, tokenHash)
+	if err != nil {
+		return err
+	}
+	if signedOut {
+		return ErrDeviceSignedOut
+	}
+	return ErrInvalidSession
+}
+
+// List returns every session of the account and marks the one the current token belongs to.
 func (sessions *Sessions) List(ctx context.Context, accountID int64, currentToken string) ([]SessionDetails, error) {
-	summaries, err := sessions.sessionTable.ListForAccount(ctx, accountID, time.Now().Add(-sessionIdleLimit))
+	summaries, err := sessions.sessionTable.ListForAccount(ctx, accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -102,16 +114,17 @@ func (sessions *Sessions) List(ctx context.Context, accountID int64, currentToke
 	return details, nil
 }
 
+// SignOut ends the account's session with this id, which may be the current one.
 func (sessions *Sessions) SignOut(ctx context.Context, accountID int64, sessionID string) error {
 	tokenHash, err := base64.RawURLEncoding.DecodeString(sessionID)
 	if err != nil || len(tokenHash) != sha256.Size {
 		return ErrMalformedSessionID
 	}
-	deleted, err := sessions.sessionTable.DeleteForAccount(ctx, tokenHash, accountID)
+	signedOut, err := sessions.sessionTable.SignOut(ctx, tokenHash, accountID)
 	if err != nil {
 		return err
 	}
-	if !deleted {
+	if !signedOut {
 		return ErrSessionNotFound
 	}
 	return nil

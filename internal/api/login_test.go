@@ -191,23 +191,33 @@ func TestUnknownSessionTokenIsRefused(t *testing.T) {
 	requireErrorCode(t, server.checkSession(randomBase64(32)), http.StatusUnauthorized, "INVALID_TOKEN")
 }
 
-func TestSessionUnusedForMoreThan90DaysIsRefusedAndDeleted(t *testing.T) {
+func TestSessionRemovedWithoutARecordGetsInvalidToken(t *testing.T) {
 	server := newTestServer(t)
 	account := server.signUp(t)
 	tokenHash := sha256.Sum256([]byte(account.token))
-	ninetyOneDaysAgo := time.Now().Add(-91 * 24 * time.Hour)
-	if _, err := server.pool.Exec(t.Context(), `UPDATE sessions SET last_used_at = $2 WHERE token_hash = $1`, tokenHash[:], ninetyOneDaysAgo.UnixMicro()); err != nil {
-		t.Fatalf("age the session: %v", err)
+	if _, err := server.pool.Exec(t.Context(), `DELETE FROM sessions WHERE token_hash = $1`, tokenHash[:]); err != nil {
+		t.Fatalf("remove the session as a restored backup does: %v", err)
 	}
 
 	requireErrorCode(t, server.checkSession(account.token), http.StatusUnauthorized, "INVALID_TOKEN")
+}
 
-	var remainingSessions int
-	if err := server.pool.QueryRow(t.Context(), `SELECT count(*) FROM sessions WHERE token_hash = $1`, tokenHash[:]).Scan(&remainingSessions); err != nil {
-		t.Fatalf("count sessions: %v", err)
+func TestSessionUnusedForMoreThan90DaysStillWorksAndIsListed(t *testing.T) {
+	server := newTestServer(t)
+	account := server.signUp(t)
+	unusedToken := server.newSession(t, account)
+	unusedTokenHash := sha256.Sum256([]byte(unusedToken))
+	ninetyOneDaysAgo := time.Now().Add(-91 * 24 * time.Hour)
+	if _, err := server.pool.Exec(t.Context(), `UPDATE sessions SET last_used_at = $2 WHERE token_hash = $1`, unusedTokenHash[:], ninetyOneDaysAgo.UnixMicro()); err != nil {
+		t.Fatalf("age the session: %v", err)
 	}
-	if remainingSessions != 0 {
-		t.Fatal("the expired session was not deleted")
+
+	list := server.sendSignedIn(http.MethodGet, sessionsPath, account.token, nil)
+	if list.Code != http.StatusOK || !strings.Contains(list.Body.String(), sessionIDForToken(unusedToken)) {
+		t.Errorf("session list = %d %s, want 200 with the unused session", list.Code, list.Body)
+	}
+	if check := server.checkSession(unusedToken); check.Code != http.StatusOK {
+		t.Errorf("the unused session was refused: %d %s", check.Code, check.Body)
 	}
 }
 

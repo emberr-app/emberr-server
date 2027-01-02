@@ -86,20 +86,13 @@ func (table SessionTable) MarkUsed(ctx context.Context, tokenHash []byte, usedAt
 	return nil
 }
 
-func (table SessionTable) Delete(ctx context.Context, tokenHash []byte) error {
-	_, err := table.pool.Exec(ctx, `DELETE FROM sessions WHERE token_hash = $1`, tokenHash)
-	if err != nil {
-		return fmt.Errorf("delete session: %w", err)
-	}
-	return nil
-}
-
-func (table SessionTable) ListForAccount(ctx context.Context, accountID int64, usedSince time.Time) ([]SessionSummary, error) {
+// ListForAccount returns every session of the account, oldest first.
+func (table SessionTable) ListForAccount(ctx context.Context, accountID int64) ([]SessionSummary, error) {
 	rows, err := table.pool.Query(ctx,
 		`SELECT token_hash, device_name, created_at, last_used_at FROM sessions
-		WHERE account_id = $1 AND last_used_at >= $2
+		WHERE account_id = $1
 		ORDER BY created_at`,
-		accountID, usedSince.UnixMicro(),
+		accountID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("list sessions: %w", err)
@@ -118,10 +111,11 @@ func (table SessionTable) ListForAccount(ctx context.Context, accountID int64, u
 	return summaries, nil
 }
 
-func (table SessionTable) DeleteForAccount(ctx context.Context, tokenHash []byte, accountID int64) (bool, error) {
-	result, err := table.pool.Exec(ctx, `DELETE FROM sessions WHERE token_hash = $1 AND account_id = $2`, tokenHash, accountID)
+// SignOut ends one session of the account and records it, and reports false when the account has no such session.
+func (table SessionTable) SignOut(ctx context.Context, tokenHash []byte, accountID int64) (bool, error) {
+	signedOutCount, err := signOutSessions(ctx, table.pool, `token_hash = $1 AND account_id = $2`, tokenHash, accountID)
 	if err != nil {
-		return false, fmt.Errorf("delete session: %w", err)
+		return false, err
 	}
-	return result.RowsAffected() > 0, nil
+	return signedOutCount > 0, nil
 }

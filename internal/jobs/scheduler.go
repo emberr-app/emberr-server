@@ -5,13 +5,17 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/robfig/cron/v3"
 
 	"github.com/emberr-app/emberr-server/internal/blob"
 )
 
-const everyNightAt0230UTC = "CRON_TZ=UTC 30 2 * * *"
+const (
+	oneDay              = 24 * time.Hour
+	everyNightAt0230UTC = "CRON_TZ=UTC 30 2 * * *"
+)
 
 type Scheduler struct {
 	timer             *cron.Cron
@@ -37,6 +41,7 @@ func StartScheduler(ctx context.Context, cleanup *Cleanup, trialEnd *TrialEnd, d
 		{name: "queue expired media uploads", schedule: "@every 5m", run: cleanup.QueueExpiredMediaUploads},
 		{name: "queue unused media files", schedule: "@every 1h", run: cleanup.QueueUnusedMediaFiles},
 		{name: "remove expired codes and rate limits", schedule: "@every 1m", run: cleanup.RemoveExpiredCodesAndRateLimits},
+		{name: "remove old signed-out devices", schedule: "@every 24h", run: cleanup.RemoveOldSignedOutDevices, runAtStart: true},
 		{name: "warn and remove ended trials", schedule: "@every 24h", run: trialEnd.WarnAndRemoveEndedTrials, runAtStart: true},
 	}
 	if databaseBackup != nil {
